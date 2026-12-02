@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quantsight-ai"
+version = "0.1.0"
+description = "Next-session stock direction forecasting and backtesting for FIN1209."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "exchange-calendars",
+    "pandas",
+    "plotly",
+    "requests",
+    "scikit-learn",
+    "streamlit",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+addopts = "--import-mode=importlib"
+testpaths = ["tests"]

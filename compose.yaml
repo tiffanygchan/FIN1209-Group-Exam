@@ -1,0 +1,13 @@
+services:
+  dashboard:
+    build: .
+    image: quantsight-ai:local
+    ports:
+      - "127.0.0.1:8502:8501"
+    volumes:
+      - type: bind
+        source: ./.quantsight
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
