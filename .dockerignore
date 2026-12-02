@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!app.py
+!src/
+!src/quantsight/
+!src/quantsight/*.py
+!.streamlit/
+!.streamlit/config.toml
