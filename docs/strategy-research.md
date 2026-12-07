@@ -29,8 +29,7 @@ High prediction accuracy does not guarantee profit because successful trades and
 
 Trading fees and other transaction costs can further reduce returns. Therefore, evaluating a trading strategy requires more than prediction accuracy; it also requires backtesting that considers trading outcomes and implementation costs.
 
-In QuantSight AI's five-stock historical benchmark, Optimized Logistic Regression achieved 51.20% directional accuracy, while Fixed Random Forest achieved 50.96%. In the five-stock exploratory demo, Logistic Regression achieved 40.95%, while Random Forest achieved 47.62%. These results show that model performance can vary across evaluation periods. However, since verified net trading returns after transaction costs are not provided, the profitability of either model cannot be established from these accuracy results alone.
-
+In QuantSight AI's five-stock exploratory benchmark, Optimized Logistic Regression achieved 51.20% directional accuracy, while Fixed Random Forest achieved 50.96%. In the five-stock exploratory demo, Logistic Regression achieved 40.95%, while Random Forest achieved 47.62%. These results show that model performance can vary across evaluation periods. However, these figures represent historical evaluation results and do not establish how the models will perform on fresh, independent market data. Fresh independent performance has not yet been measured. Furthermore, since verified net trading returns after transaction costs are not provided, the profitability of either model cannot be established from directional accuracy alone.
 ## 5. References
 
 1. Scikit-learn Developers. (n.d.). [LogisticRegression](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.LogisticRegression.html).
