@@ -111,3 +111,20 @@ evaluation remain pending.
 
 Issue #13 will remain open until its acceptance criteria
 are satisfied.
+
+## December 7 - Baseline Verification Update
+
+- Initial automated test run: 61 passed, 3 Streamlit AppTest timeouts.
+- Targeted retest: all 3 previously failed tests passed in 408.18 seconds.
+- All 64 tests passed across the two runs, not in a single uninterrupted run.
+- Local repository working tree verified clean.
+- Existing .quantsight data directory confirmed present and excluded from Git.
+- Dashboard successfully loaded using the existing December 1 cached market data.
+- Streamlit health endpoint returned OK on port 8502.
+- Academic disclaimer verified in the README, source code, and Methodology and Limitations dashboard.
+- Docker Engine 29.10.1 verified running.
+- Docker Compose v5.8.1 configuration validation passed.
+- Docker container build and runtime verification remain pending.
+- Official independent evaluation and profitability integration remain pending.
+- Original market data was not regenerated during these checks.
+
