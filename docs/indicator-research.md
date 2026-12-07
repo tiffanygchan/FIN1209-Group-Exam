@@ -4,86 +4,102 @@
 **Contributor:** Francess Villanueva  
 **Reviewer:** Janelle Dela Cruz  
 **GitHub Issue:** #6  
-**Status:** Ready for review, pending remaining confirmations
+**Status:** Submitted for review; remaining confirmations identified
 
 ## 1. Objective
 
-This document explains the technical indicators, model features, market-regime rules, and prediction settings used by QuantSight AI.
+This document explains the technical indicators, optimization features, market-regime rules, and prediction settings used by QuantSight AI.
 
-It identifies calculation windows, formulas, meanings, and verification status. It distinguishes features calculated in the source code from features confirmed as inputs to the final saved model.
+It includes:
+- Indicator meanings and calculation windows.
+- Formulas and illustrative examples.
+- Market-regime thresholds.
+- Project source-code references and external references.
+- Verification status for settings that still require confirmation.
+
+The document distinguishes features calculated by the source code from features confirmed as inputs to the final saved champion model.
 
 ## 2. Data Provider and Market Data Configuration
 
-The following information was reported by Janelle as verified in `provider.py`.
+The following configuration was reported by Janelle as verified in `src/quantsight/provider.py`.
 
 | Item | Configuration | Verification |
 |---|---|---|
-| Data feed | SIP | Verified in code, reported by Janelle |
-| Timeframe | 1Day | Verified in code, reported by Janelle |
-| Price adjustment | Raw; splits applied separately by the app | Verified in code, reported by Janelle |
-| Bars endpoint | `/v2/stocks/bars` | Verified in code, reported by Janelle |
-| Splits endpoint | `/v1/corporate-actions` | Verified in code, reported by Janelle |
-| Split types | Forward split and reverse split | Verified in code, reported by Janelle |
-| Data lookback | From 2016-01-01 or earlier | Verified in code, reported by Janelle |
-| Trading sessions | Only completed sessions requested | Verified in code, reported by Janelle |
-| Bar fields | Symbol, session, open, high, low, close, volume | Verified in code, reported by Janelle |
-| Split fields | ID, symbol, session, processed_on, ratio | Verified in code, reported by Janelle |
-| Retry handling | Up to 3 attempts for HTTP 429, 500, 502, 503, and 504 | Verified in code, reported by Janelle |
-| API credentials | `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` environment variables | Verified in code, reported by Janelle |
+| Data feed | SIP | Verified in provider code |
+| Timeframe | 1Day | Verified in provider code |
+| Price adjustment | Raw; splits applied separately | Verified in provider code |
+| Bars endpoint | `/v2/stocks/bars` | Verified in provider code |
+| Splits endpoint | `/v1/corporate-actions` | Verified in provider code |
+| Split types | Forward split and reverse split | Verified in provider code |
+| Data lookback | From 2016-01-01 or earlier | Verified in provider code |
+| Trading sessions | Only completed sessions requested | Verified in provider code |
+| Bar fields | Symbol, session, open, high, low, close, volume | Verified in provider code |
+| Split fields | ID, symbol, session, processed_on, ratio | Verified in provider code |
+| Retry handling | Up to 3 attempts for HTTP 429, 500, 502, 503, and 504 | Verified in provider code |
+| API credentials | `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` environment variables | Verified in provider code |
 
 **Account check:** Janelle reported that the Alpaca dashboard showed Paper Trading and the Basic (free) subscription on December 5, 2026. No paid plan was used.
 
 **Data note:** The application uses completed trading sessions. The reported data cutoff was December 3, 2026.
 
+**Project reference:** [P1]
+
 ## 3. Standard Technical Indicators and Features
 
-The following calculations are verified in `src/quantsight/features.py`.
+The following calculations are defined in `src/quantsight/features.py`.
 
-| Indicator / Feature | Meaning | Actual calculation | Verification |
-|---|---|---|---|
-| RSI | Measures recent price momentum | 14 periods, using Wilder's average | Verified in code |
-| MACD | Measures the difference between short- and long-term exponential averages | EMA(12) − EMA(26), divided by price | Verified in code |
-| MACD Signal | Smooths the MACD value | 9-period EMA of MACD, divided by price | Verified in code |
-| MACD Histogram | Measures the difference between MACD and its signal | (MACD − Signal) / price | Verified in code |
-| SMA 20 | Average price over 20 sessions | 20-session rolling mean | Verified in code |
-| SMA 50 | Average price over 50 sessions | 50-session rolling mean | Verified in code |
-| EMA 20 | Exponential average over 20 sessions | EMA with span 20, `adjust=False` | Verified in code |
-| EMA 50 | Exponential average over 50 sessions | EMA with span 50, `adjust=False` | Verified in code |
-| SMA 20 gap | Distance between price and SMA 20 | Price / SMA 20 − 1 | Verified in code |
-| SMA 50 gap | Distance between price and SMA 50 | Price / SMA 50 − 1 | Verified in code |
-| EMA 20 gap | Distance between price and EMA 20 | Price / EMA 20 − 1 | Verified in code |
-| EMA 50 gap | Distance between price and EMA 50 | Price / EMA 50 − 1 | Verified in code |
-| One-session return | Previous-session price change | Price percentage change over 1 session | Verified in code |
-| Momentum 5 | Five-session price momentum | Price percentage change over 5 sessions | Verified in code |
-| Momentum 20 | Twenty-session price momentum | Price percentage change over 20 sessions | Verified in code |
-| Relative volume | Compares current volume with its 20-session average | Current volume / 20-session average volume − 1 | Verified in code |
-| Volatility 20 | Measures recent price variability | 20-session standard deviation of log returns, annualized using √252 | Verified in code |
+The examples below are illustrative calculations to explain the features. They are not claimed to be actual QuantSight AI predictions or historical observations.
+
+| Indicator / Feature | What it measures | Calculation window and formula | Illustrative example | Reference |
+|---|---|---|---|---|
+| RSI | Recent upward versus downward price momentum | 14 periods using Wilder's average; RSI = 100 − 100 / (1 + RS) | RSI of 65 indicates stronger recent gains than losses | [P2], [R1] |
+| MACD | Difference between short- and long-term price averages | EMA(12) − EMA(26), normalized by price | If EMA(12) is 105 and EMA(26) is 102, raw MACD is 3 before normalization | [P2], [R2] |
+| MACD Signal | Smoothed MACD trend | 9-period EMA of MACD, normalized by price | If the signal value is below MACD, MACD is above its signal line | [P2], [R2] |
+| MACD Histogram | Difference between MACD and its signal | (MACD − Signal) / price | A positive histogram means MACD is above its signal | [P2], [R2] |
+| SMA 20 | Average closing price over 20 sessions | Sum of the last 20 closes / 20 | If the 20 closes average 100, SMA 20 = 100 | [P2], [R3] |
+| SMA 50 | Average closing price over 50 sessions | Sum of the last 50 closes / 50 | If the 50 closes average 98, SMA 50 = 98 | [P2], [R3] |
+| EMA 20 | More recent-price-sensitive average over 20 sessions | Exponential moving average, span 20, `adjust=False` | A recent price increase has a stronger immediate effect than an older price | [P2], [R3] |
+| EMA 50 | More recent-price-sensitive average over 50 sessions | Exponential moving average, span 50, `adjust=False` | A 50-session EMA changes as new closing prices arrive | [P2], [R3] |
+| SMA 20 gap | Distance between current price and SMA 20 | Current price / SMA 20 − 1 | Price 105 and SMA 20 of 100 gives a gap of +0.05, or +5% | [P2] |
+| SMA 50 gap | Distance between current price and SMA 50 | Current price / SMA 50 − 1 | Price 95 and SMA 50 of 100 gives −5% | [P2] |
+| EMA 20 gap | Distance between current price and EMA 20 | Current price / EMA 20 − 1 | Price 102 and EMA 20 of 100 gives +2% | [P2] |
+| EMA 50 gap | Distance between current price and EMA 50 | Current price / EMA 50 − 1 | Price 98 and EMA 50 of 100 gives −2% | [P2] |
+| One-session return | Price change over one trading session | Current close / previous close − 1 | Close rises from 100 to 102: return = +2% | [P2] |
+| Momentum 5 | Price performance over five sessions | Current close / close five sessions earlier − 1 | Price rises from 100 to 105: momentum = +5% | [P2] |
+| Momentum 20 | Price performance over twenty sessions | Current close / close twenty sessions earlier − 1 | Price falls from 100 to 95: momentum = −5% | [P2] |
+| Relative volume | Current trading volume compared with its 20-session average | Current volume / 20-session average volume − 1 | 75,000 shares versus a 100,000 average gives −0.25, or 0.75x average volume | [P2] |
+| Volatility 20 | Recent variability of daily log returns | 20-session rolling standard deviation of log returns × √252 | If daily-return standard deviation is 1%, annualized volatility is approximately 15.87% | [P2], [R4] |
 
 ### 3.1 Formula notes
 
-**Price gap formula**
-
-For the moving-average distance features:
+**Price gap**
 
 `Price gap = (Current price / Moving average) - 1`
 
-A positive value means the price is above the moving average. A negative value means it is below.
+A positive result means the current price is above the moving average. A negative result means it is below.
 
-**Relative volume formula**
+**Relative volume**
 
 `Relative volume = (Current volume / 20-session average volume) - 1`
 
-For example, a relative-volume value of -0.25 corresponds to current volume being 0.75 times the 20-session average.
+For example:
+- Current volume = 75,000
+- Average volume = 100,000
+- Relative volume = 75,000 / 100,000 − 1 = −0.25
 
-**Volatility formula**
+This means volume is 0.75 times the average, or 25% below average.
+
+The dashboard may display the ratio as `0.75x`, while the model feature is represented as `-0.25`. These are two representations of the same comparison.
+
+**Volatility**
 
 `Volatility 20 = Standard deviation of 20-session log returns × √252`
 
-The code uses daily log-price differences and a 20-session rolling standard deviation.
+The code uses daily log-price differences and a 20-session rolling standard deviation. The factor √252 annualizes the daily volatility estimate.
 
-### 3.2 Model feature list
+### 3.2 Standard model feature list
 
-`STANDARD_FEATURES` explicitly defines the following 13 features:
+`STANDARD_FEATURES` defines these 13 feature columns:
 
 1. `rsi_14`
 2. `macd`
@@ -99,35 +115,39 @@ The code uses daily log-price differences and a 20-session rolling standard devi
 12. `relative_volume`
 13. `volatility_20`
 
-These are the standard feature columns defined in code. The final saved champion model's actual selected columns depend on the optimization result.
+These are the standard feature columns defined in code. Their definition does not prove that all 13 are selected by the final saved champion model.
 
 ## 4. Additional Optimization Features
 
-The following additional features are verified in `src/quantsight/optimization_features.py`.
+The following features are defined in `src/quantsight/optimization_features.py`.
 
-| Feature | Meaning | Actual calculation | Verification |
-|---|---|---|---|
-| Relative return 5 | Stock performance compared with SPY | Stock 5-session return − SPY 5-session return | Verified in code |
-| Relative return 20 | Stock performance compared with SPY | Stock 20-session return − SPY 20-session return | Verified in code |
-| Volume change 1d | One-session volume change | Current volume / previous volume − 1 | Verified in code |
-| Volume trend 5/20 | Recent volume trend | 5-session average volume / 20-session average volume − 1 | Verified in code |
-| Return 10 | Ten-session price momentum | Price percentage change over 10 sessions | Verified in code |
-| Return 60 | Sixty-session price momentum | Price percentage change over 60 sessions | Verified in code |
-| Volatility-adjusted momentum 20 | Momentum relative to volatility | 20-session return / 20-session volatility | Verified in code |
-| Stock SMA 50 slope 5 | Change in stock's 50-session SMA | 50-session SMA percentage change over 5 sessions | Verified in code |
-| Market SMA 50 gap | Distance of SPY from its 50-session SMA | SPY close / SPY 50-session SMA − 1 | Verified in code |
-| Market SMA 50 slope 5 | Change in SPY's 50-session SMA | 50-session SMA percentage change over 5 sessions | Verified in code |
+| Feature | What it measures | Calculation | Illustrative example | Reference |
+|---|---|---|---|---|
+| Relative return 5 | Five-session stock performance compared with SPY | Stock 5-session return − SPY 5-session return | Stock return +3%, SPY return +1% gives +2 percentage points | [P3] |
+| Relative return 20 | Twenty-session stock performance compared with SPY | Stock 20-session return − SPY 20-session return | Stock return +4%, SPY return +5% gives −1 percentage point | [P3] |
+| Volume change 1d | Change in volume from the previous session | Current volume / previous volume − 1 | Volume rises from 80,000 to 100,000: +25% | [P3] |
+| Volume trend 5/20 | Recent average volume compared with the longer average | 5-session average volume / 20-session average volume − 1 | Five-day average 120,000 and 20-day average 100,000 gives +20% | [P3] |
+| Return 10 | Ten-session price momentum | Current close / close ten sessions earlier − 1 | Price rises from 100 to 103: +3% | [P3] |
+| Return 60 | Sixty-session price momentum | Current close / close sixty sessions earlier − 1 | Price falls from 100 to 92: −8% | [P3] |
+| Volatility-adjusted momentum 20 | Twenty-session return relative to recent volatility | 20-session return / (annualized 20-session volatility × √(20/252)) | Return of 4% divided by period volatility of 5% gives 0.8 | [P3] |
+| Stock SMA 50 slope 5 | Recent direction of the stock's 50-session average | Percentage change in the 50-session SMA over five sessions | SMA rises from 100 to 102: +2% | [P3] |
+| Market SMA 50 gap | Distance of SPY from its 50-session SMA | SPY close / SPY 50-session SMA − 1 | SPY close 505 and SMA 500 gives +1% | [P3] |
+| Market SMA 50 slope 5 | Recent direction of SPY's 50-session average | Percentage change in SPY's 50-session SMA over five sessions | SMA falls from 500 to 495: −1% | [P3] |
 
 ### 4.1 Interaction features
 
-Two additional interaction features are calculated:
+Two additional interaction features are calculated.
 
-- `bearish_x_rsi`: Bearish regime indicator × (RSI − 50) / 50.
-- `high_volatility_x_momentum_20`: High-volatility indicator × 20-session momentum.
+| Feature | Calculation | Illustrative example | Reference |
+|---|---|---|---|
+| `bearish_x_rsi` | `regime_bearish × (rsi_14 − 50) / 50` | Bearish flag = 1 and RSI = 40 gives −0.20 | [P3] |
+| `high_volatility_x_momentum_20` | `high_volatility × momentum_20` | High-volatility flag = 1 and momentum = 0.05 gives 0.05 | [P3] |
+
+These features combine market conditions with other indicators so the model can represent interactions between them.
 
 ### 4.2 Optimization feature groups
 
-The optimization code defines six feature groups:
+The optimization code defines six feature groups.
 
 | Feature group | Included features |
 |---|---|
@@ -138,38 +158,29 @@ The optimization code defines six feature groups:
 | Expanded regime | Expanded + regime features |
 | Expanded interactions | Expanded + regime + interaction features |
 
-**Important:** These feature groups are available for model comparison. Their existence does not mean every group or feature is used by the final saved model.
+These groups are available for model comparison. Their existence does not mean every group or feature is used by the final saved champion.
 
 The final champion's selected columns are stored in the model artifact and manifest.
 
 ## 5. Market-Regime Rules
 
-The market-regime calculations are verified in `src/quantsight/features.py`.
+The market-regime calculations are defined in `src/quantsight/features.py`.
 
-The market proxy is SPY, as defined by `MARKET_PROXY`.
+The market proxy is SPY, as specified by `MARKET_PROXY`.
 
-| Market Regime | Meaning | Actual calculation | Verification |
-|---|---|---|---|
-| Trend moving average | Measures broader market direction | SPY 50-session simple moving average | Verified in code |
-| Trend slope | Measures moving-average direction | Percentage change of the 50-session SMA over 5 sessions | Verified in code |
-| Bullish | Indicates an upward market trend | SPY is more than 1% above its 50-session SMA and SMA slope is positive | Verified in code |
-| Bearish | Indicates a downward market trend | SPY is more than 1% below its 50-session SMA and SMA slope is negative | Verified in code |
-| Sideways | Default trend classification when neither bullish nor bearish condition applies | Assigned when the slope is available and neither condition is met | Verified in code |
-| Market volatility | Measures SPY price variability | 20-session annualized volatility | Verified in code |
-| High volatility | Identifies unusually high market volatility | Current volatility is above the previous 252-session rolling 80th percentile | Verified in code |
+| Regime input | What it measures | Calculation or threshold | Illustrative example | Reference |
+|---|---|---|---|---|
+| Trend moving average | Broader market direction | SPY 50-session simple moving average | Average of the latest 50 SPY closes is 500 | [P2] |
+| Trend slope | Direction of the moving average | Percentage change of the 50-session SMA over five sessions | SMA increases from 490 to 500: positive slope | [P2] |
+| Bullish | Market trend with positive direction | SPY is more than 1% above its 50-session SMA and SMA slope is positive | SPY close 510, SMA 500, positive slope: Bullish | [P2] |
+| Bearish | Market trend with negative direction | SPY is more than 1% below its 50-session SMA and SMA slope is negative | SPY close 490, SMA 500, negative slope: Bearish | [P2] |
+| Sideways | Neither bullish nor bearish condition applies | Default classification when slope is available and neither threshold is met | SPY close 502, SMA 500, but slope is negative: Sideways | [P2] |
+| Market volatility | Recent variability in SPY returns | 20-session annualized volatility | Daily-return standard deviation of 1% gives approximately 15.87% annualized volatility | [P2], [R4] |
+| High volatility | Unusually high market volatility compared with its history | Current volatility above the previous 252-session rolling 80th percentile | If the historical 80th-percentile threshold is 20% and current volatility is 24%, High volatility applies | [P2] |
 
-The volatility threshold uses `volatility.shift(1)` before calculating the rolling percentile. This excludes the current session from its historical comparison window.
+The high-volatility calculation uses `volatility.shift(1)` before calculating the rolling percentile. This excludes the current session from its historical comparison window.
 
-### 5.1 Current observed conditions
-
-Janelle reported the following application observations:
-
-- Trend: Bearish
-- Volatility: High
-
-These are observations from the application, not permanent market conditions.
-
-### 5.2 How regimes enter the model
+### 5.1 Regime feature columns
 
 The four regime features are:
 
@@ -178,60 +189,79 @@ The four regime features are:
 - `regime_sideways`
 - `high_volatility`
 
-They are included in the expanded regime and expanded interaction feature groups. The optimization process compares feature groups, so their presence in the code does not prove that the final champion uses all of them.
+They are included in the expanded regime and expanded interaction feature groups.
+
+Their presence in the feature-generation code does not prove that all four are selected by the final champion model.
+
+### 5.2 Reported application conditions
+
+Janelle reported these application observations:
+
+- Trend: Bearish
+- Volatility: High
+
+These are observations from the application at the time reported, not permanent market conditions.
 
 ## 6. Model Selection and Prediction Rules
 
-The following implementation details are verified in `src/quantsight/optimization.py`, `src/quantsight/models.py`, and `src/quantsight/dashboard.py`.
+The following settings were recorded from the project-code review of `src/quantsight/optimization.py`, `src/quantsight/models.py`, and `src/quantsight/dashboard.py`.
 
-| Item | Actual setting or behavior | Verification |
+| Item | Setting or behavior | Verification |
 |---|---|---|
-| Model families | Logistic Regression, Random Forest, and shallow gradient boosting | Verified in code |
-| Logistic scaling | StandardScaler before Logistic Regression | Verified in code |
-| Logistic regularization candidates | C = 0.1, 1.0, and 10.0 | Verified in code |
-| Logistic maximum iterations | 1,000 | Verified in code |
-| Random Forest trees | 200 estimators | Verified in code |
-| Random Forest random state | 42 | Verified in code |
-| Decision thresholds tested | 0.45, 0.50, and 0.55 | Verified in code |
-| Calibration options | Raw probabilities or sigmoid calibration | Verified in code |
-| Final model selection | Based on validation performance and the Up-call-bias rule | Verified in code |
-| Champion artifact | Saves model specification, feature columns, calibration, and threshold | Verified in code |
+| Model families | Logistic Regression, Random Forest, and shallow gradient boosting | Reported as verified in code |
+| Logistic scaling | StandardScaler before Logistic Regression | Reported as verified in code |
+| Logistic regularization candidates | C = 0.1, 1.0, and 10.0 | Reported as verified in code |
+| Logistic maximum iterations | 1,000 | Reported as verified in code |
+| Random Forest trees | 200 estimators | Reported as verified in code |
+| Random Forest random state | 42 | Reported as verified in code |
+| Decision thresholds tested | 0.45, 0.50, and 0.55 | Reported as verified in code |
+| Calibration options | Raw probabilities or sigmoid calibration | Reported as verified in code |
+| Final model selection | Based on validation performance and the Up-call-bias rule | Reported as verified in code |
+| Champion artifact | Stores model specification, feature columns, calibration, and threshold | Reported as verified in code |
+
+**Important:** The settings above describe the optimization configuration. They should not be confused with the final selected model settings. The selected specification, feature columns, calibration, and threshold must be checked in the saved champion manifest.
 
 ### 6.1 Prediction threshold
 
-The optimization code tests three possible thresholds:
+The optimization process tests three possible thresholds:
 
 - 45%
 - 50%
 - 55%
 
-The selected threshold is determined by the validation process. Therefore, 55% should not be described as a fixed threshold for every prediction.
+The selected threshold is determined by the validation process.
 
 The prediction rule is:
 
 `Predicted Up = Probability of Up > selected threshold`
 
+For example, if the selected threshold is 55% and the model probability is 58%, the prediction is Up.
+
+The 55% value is a candidate threshold, not necessarily the fixed threshold for every prediction.
+
 ### 6.2 Low-confidence flag
 
 The dashboard calculates low confidence when:
 
-`Absolute difference between probability and selected threshold < 0.05`
+`abs(probability - selected_threshold) < 0.05`
 
-This means the probability is less than five percentage points away from the selected threshold.
+For example, if the selected threshold is 55% and the probability is 57%, the difference is two percentage points, so the low-confidence condition is met.
 
-The historical optimization prediction output also contains a low-confidence calculation using probabilities between 45% and 55%. These are two separate code contexts and should not be treated as identical rules.
+The historical optimization prediction output also contains a low-confidence calculation using probabilities between 45% and 55%. These are separate code contexts and should not be treated as identical rules.
 
-### 6.3 Influence method
+### 6.3 Feature influence method
 
 The dashboard identifies the top three feature influences.
 
-It does this by replacing one feature at a time with that feature's training median and recalculating the prediction probability.
+It replaces one feature at a time with that feature's training median and recalculates the prediction probability.
+
+For example, if replacing one feature changes the predicted probability from 58% to 54%, the change is four percentage points.
 
 This measures model sensitivity to an input. It does not establish cause and effect.
 
 ### 6.4 Forecast target
 
-The code defines the outcome using the next session's split-neutral closing price compared with the current session's split-neutral closing price:
+The code defines the outcome using the next session's split-neutral closing price compared with the current session's split-neutral closing price.
 
 `Actual return = Next-session close / Current-session close - 1`
 
@@ -241,7 +271,7 @@ Therefore, the forecast target is next-session close-to-close direction, not ope
 
 ## 7. Model Evaluation and Research Notes
 
-Janelle reported the following AAPL optimization results:
+Janelle reported the following AAPL optimization results.
 
 | Evaluation item | Reported result |
 |---|---|
@@ -258,9 +288,9 @@ Additional observations reported by Janelle:
 - Logistic Regression's advantage over Always-Up was approximately 3 percentage points on 189 sessions.
 - These results should not be presented as proof that the model is reliable or consistently profitable.
 
-### 7.1 Validation design verified in code
+### 7.1 Validation design
 
-The model evaluation uses chronological validation:
+The following validation details were recorded in the project-code review and should be checked against the final saved evaluation artifact before being treated as final run results:
 
 - Three outer validation folds.
 - 63 scheduled sessions per fold.
@@ -269,7 +299,7 @@ The model evaluation uses chronological validation:
 - The code excludes overlapping future outcomes from training.
 - The minimum training history is 756 usable rows.
 
-This is a chronological held-out validation design. The reported AAPL results should still be interpreted cautiously and should not be presented as proof of future performance.
+This is a chronological held-out validation design. The reported AAPL results should be interpreted cautiously and should not be presented as proof of future performance.
 
 ### 7.2 Ticker cohort
 
@@ -302,7 +332,7 @@ This is one recorded prediction, not evidence of general model accuracy.
 
 ## 9. Remaining Items for Confirmation
 
-The following items should remain open until the relevant artifacts or results are checked:
+The following items remain open until the relevant artifacts or results are checked:
 
 1. Exact feature columns selected in the saved champion model manifest.
 2. Actual selected threshold and calibration setting in the saved manifest.
@@ -313,28 +343,42 @@ The following items should remain open until the relevant artifacts or results a
 
 ## 10. References and Source Files
 
-Project source files consulted:
+### 10.1 Project source-code references
 
-- `src/quantsight/provider.py`
-- `src/quantsight/features.py`
-- `src/quantsight/optimization_features.py`
-- `src/quantsight/models.py`
-- `src/quantsight/optimization.py`
-- `src/quantsight/optimization_run.py`
-- `src/quantsight/dashboard.py`
+These files are the primary references for QuantSight AI's actual implementation and custom settings.
 
-Additional information supplied by Janelle:
+- **[P1]** `src/quantsight/provider.py` — data provider, endpoints, feed, timeframe, split handling, and retries.
+- **[P2]** `src/quantsight/features.py` — standard indicators, moving averages, RSI, MACD, returns, volatility, and market-regime calculations.
+- **[P3]** `src/quantsight/optimization_features.py` — additional optimization features, interaction features, and feature groups.
+- **[P4]** `src/quantsight/models.py` — model definitions and model configuration.
+- **[P5]** `src/quantsight/optimization.py` — optimization, validation, model selection, and threshold configuration.
+- **[P6]** `src/quantsight/optimization_run.py` — optimization execution and saved model artifacts and manifest.
+- **[P7]** `src/quantsight/dashboard.py` — dashboard prediction, low-confidence flag, and feature influence calculations.
 
-- Alpaca account and subscription check.
-- Data provider configuration verification.
-- Application observations and prediction evidence.
-- AAPL optimization research results.
+### 10.2 External technical references
+
+The following references support the general indicator definitions and calculation concepts. QuantSight's actual periods, thresholds, and implementation details are determined by its project source code, not by generic textbook defaults.
+
+- **[R1] RSI:** London Stock Exchange Group, *Technical Analysis Indicators: Customisable Relative Strength Indices*. Explains RSI calculation and Wilder smoothing.  
+  https://developers.lseg.com/en/article-catalog/article/technical-analysis-indicators-customisable-relative-strength-indices
+
+- **[R2] MACD:** Trading Compendium, *Technical Indicator Reference: Formulas and Parameters*. Provides the conventional MACD 12/26 calculation and 9-period signal-line formula, with references to Gerald Appel's work.  
+  https://tradingcompendium.com/en/technical-indicators/referencia
+
+- **[R3] Moving averages:** University of Nebraska–Lincoln research appendix, *Technical Indicator Formulas*. Includes SMA and EMA formulas.  
+  https://run.unl.pt/server/api/core/bitstreams/c5eb5a40-e46a-43e7-916d-703a535d076a/content
+
+- **[R4] Volatility:** Economatica, *Formulas for Indicators*. Explains volatility calculated from log returns and annualization using 252 trading sessions for daily data.  
+  https://quickguide.economatica.com/ENG/Formulas%20for%20indicators.html
 
 ## 11. Review and Handoff
 
 **Contributor:** Francess Villanueva  
 **Reviewer:** Janelle Dela Cruz  
 **GitHub Issue:** #6  
-**Status:** Ready for review, with remaining confirmations listed above.
+**Pull Request:** #15  
+**Status:** Submitted for review; remaining confirmations listed in Section 9.
 
-This document distinguishes code-verified calculations from reported application observations and outstanding model-artifact details. Unconfirmed settings and results are not presented as established facts.
+This document provides calculation examples and references while distinguishing standard indicator definitions from QuantSight-specific implementation settings.
+
+Unconfirmed model-artifact details and unavailable ticker evaluation results are explicitly identified rather than assumed.
