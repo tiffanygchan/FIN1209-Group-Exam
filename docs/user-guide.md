@@ -56,9 +56,7 @@ uv sync --locked --python 3.12
 ```
 
 3. Open your browser.
-4. Visit:
-
-`http://127.0.0.1:8501`
+4. **4. Open the local URL displayed in the terminal**, such as [**http://127.0.0.1:8501**](http://127.0.0.1:8501) or [**http://127.0.0.1:8502**](http://127.0.0.1:8502). The port may vary depending on the environment, so always follow the exact URL displayed in the terminal.
 
 5. The QuantSight AI dashboard should appear.
 
