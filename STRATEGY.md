@@ -94,3 +94,31 @@ Added by Janelle Dela Cruz for issue #3. Checked against `provider.py`, `data.py
 ### Dec 5 example (historical reconstruction)
 
 AAPL, target session Dec 4, 2026, inputs through Dec 3, 2026. Optimized Logistic Regression gave Up with P(Up) = 57.9% against a 55.0% cutoff, low confidence. SPY regime: Bearish, High volatility.
+
+
+### Verification status: verified vs pending
+
+**Verified** (checked against the code or a run on December 5, 2026):
+
+| Item | Basis |
+|---|---|
+| Feature definitions and windows (13 standard, 10 extra, 2 interactions) | `features.py`, `optimization_features.py` |
+| SPY regime and high-volatility rules | `features.py` |
+| Forecast target is next-session close-to-close, not open-to-close | `features.py` |
+| Chronological validation design (3 folds of 63 sessions, minimum 756 rows) | `models.py` |
+| Threshold tuning tries 0.50, 0.45 and 0.55 and ranks by balanced accuracy, then Brier score, then closeness to 0.50 | `optimization.py` |
+| Alpaca Basic data pull and integrity checks for the six symbols | Local run, see `docs/data-report.md` |
+| December 5 AAPL result (Up, 57.9%, low confidence, historical reconstruction) | Recorded from the app |
+
+**Pending technical confirmation** (not yet verified, to be settled with Jvnz and Tiffany):
+
+| Item | Status |
+|---|---|
+| Whether the 55% threshold applies to all stocks or varies per stock | Pending. The saved champion manifest has not been checked. |
+| Which low-confidence rule the backtest should follow (threshold +/- 0.05 in the dashboard, or a fixed 0.45 to 0.55 band in `models.py` and `optimization.py`) | Pending team decision |
+| Execution rules, starting capital, allocation and transaction costs | Pending sign-off. No cost or capital settings were found in `backtest.py`. |
+| 8:15 p.m. ET publication cutoff in `sessions.py` | Not verified by me |
+| Raw price jumps at splits for AMZN and TSLA | Not checked |
+| Validation results for tickers other than AAPL | Not available to me |
+
+No existing model configuration or project snapshot was modified by this PR.

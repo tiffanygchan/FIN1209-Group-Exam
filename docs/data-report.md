@@ -69,3 +69,12 @@ Latest completed session: **2026-12-03** (New York session date), matching the a
 | Confidence | Low (within 5 points of the cutoff) |
 | Market regime | SPY: Bearish, High volatility |
 | Label | Historical reconstruction (the target's pre-open window had passed). Not a live forecast. |
+
+
+## Scope: relation to the approved project snapshot
+
+- The team's original approved snapshot runs through December 1, 2026 (per Tiffany's review of PR #16). **This report does not replace it.**
+- The figures in this report (2,746 sessions per symbol, latest session 2026-12-03) are a **separate data-verification result**, from my own local refresh of Alpaca data on December 5, 2026.
+- That refreshed cache stays on my machine and is not committed.
+- This PR changes only `docs/data-report.md` and `STRATEGY.md`. It changes no code, model configuration, snapshot or model artifact.
+- The December 5 AAPL prediction was produced from this local December 3 data. It is a verification example, not a result from the approved snapshot.
