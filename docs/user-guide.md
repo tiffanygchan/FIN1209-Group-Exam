@@ -38,6 +38,8 @@ uv sync --locked --python 3.12
 
 ```bash
 .venv/bin/python -m pytest -q
+# Windows (PowerShell)
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
 5. Keep the approved `.quantsight/` data snapshot in place when using the verified demo.
