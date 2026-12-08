@@ -168,6 +168,8 @@ QuantSight AI includes:
 - Do not upload credentials to GitHub.
 - Keep local environments, cache files, and generated artifacts out of Git.
 - Use the approved data snapshot when reproducing the documented demonstration results.
+- Data snapshot access restriction: The approved .quantsight/ data snapshot is not included in this repository and is subject to access restrictions. Do not copy, share, or regenerate this snapshot without proper authorization. If access is required, coordinate with the project team.
+
 - Verify the data source and model configuration before comparing results.
 
 ## 8. Important Disclaimer
