@@ -50,3 +50,75 @@ The current strategy uses historical price, volume, and split records. It does n
 **Approved requirements.** Use the last 21 completed U.S. trading sessions before the final run. Both strategies use the same evaluation period and capital allocation with consistent applicable trading-cost assumptions. A backtest win requires a positive net strategy return after agreed costs and a strictly higher net return than buy-and-hold. Record and freeze the strategy and evaluation rules before running the official test. Keep strategy and model parameters fixed after seeing the results, and report the outcome even if either condition is missed. [Course backtesting rules](https://github.com/benjiesotelo-sudo/fin1209-vibe-coder-starter-pack/blob/ae76814/docs/backtesting.md)
 
 **Pending technical sign-off.** Confirm the final setup in a reviewed strategy version, including the data source, as-of cutoff, model configuration, execution and holding rules, weights and starting capital, trading cost and slippage assumptions, dividend and cash treatment, and handling of unavailable calls or fills. The proposed trading rule opens a long position at the next session's open on an Up call available before that open, then exits at the close. A Not Up call stays in cash. The proposed benchmark is equal-weight buy-and-hold over the same test window. These execution and benchmark details are subject to technical verification and sign-off.
+
+
+## Data and strategy verification (draft, for technical review)
+
+Added by Janelle Dela Cruz for issue #3. Checked against `provider.py`, `data.py`, `features.py`, `models.py`, `optimization.py`, `optimization_features.py` and `backtest.py`. Not yet approved. Full data results: [data report](docs/data-report.md).
+
+### Data source result
+
+- Alpaca Basic (free) returned completed daily SIP bars and split records for AAPL, MSFT, NVDA, AMZN, TSLA and SPY.
+- Range 2016-01-04 to 2026-12-03, 2,746 bars per symbol, 0 missing sessions against the app calendar, 0 invalid prices or volumes.
+- Prices are stored raw. `features.py` builds split-neutral close and volume from the split table, applying each split factor forward only.
+
+### Details confirmed in code
+
+- **Target:** next close / today's close - 1 > 0. Returns within 1e-12 of zero count as 0.
+- **Warm-up and gaps:** indicators need full windows. A missing bar starts a new segment, so no rolling window spans a gap. A row is usable only when all of its feature columns are complete.
+- **RSI:** Wilder smoothing. The first average is the mean of the first 14 changes. RSI is 50 when there are no gains and no losses.
+- **EMA:** `span = period`, `adjust = False`, full window required.
+- **Archived Logistic inputs (`relative_volume` set, 17 inputs):** the 13 base inputs plus `relative_return_5`, `relative_return_20`, `volume_change_1d` and `volume_trend_5_20`.
+- **High-volatility threshold:** the 80th percentile of the previous 252 volatility values, shifted one day so a day never sets its own cutoff.
+
+### Validation and tuning
+
+- Chronological validation only. Minimum 756 training rows, 3 folds of 63 sessions, training rows with overlapping outcomes excluded.
+- Logistic C grid: 0.1, 1.0, 10.0. Forest (max depth, min leaf) grid: (3,30), (3,10), (6,30), (6,10), with 200 trees and seed 42.
+- Threshold and calibration tuning (`tune_decision`): tries raw or sigmoid calibration with thresholds 0.50, 0.45 and 0.55. It ranks by mean balanced accuracy, then Brier score, then closeness to 0.50, then raw over sigmoid. Calibrators are fit only on earlier blocks.
+- Selection and optimization use data before `BENCHMARK_ORIGIN` = 2025-10-31.
+
+### Live forecast rule
+
+`backtest.py` refuses a live forecast once the target session has opened. After that, the app labels the result a historical reconstruction.
+
+### Flags for sign-off
+
+1. **Low-confidence band is inconsistent.** `dashboard.py` and `cohort.py` use threshold +/- 0.05. `models.py` and `optimization.py` use a fixed 0.45 to 0.55 band.
+2. **Threshold per ticker:** the archived Logistic cutoff is 0.55, but it is not yet confirmed whether the tuning code applies it to every ticker or chooses it per ticker.
+3. **Final calibrator** is refit on all data passed to the tuning step.
+4. **Not verified by me:** the 8:15 p.m. ET publication cutoff in `sessions.py`, and any trading return, cost or capital logic. No cost, capital or fee settings were found in `backtest.py`.
+5. **Duplicate check** is structural (the bars table's primary key is symbol and session), not an independent test.
+6. Raw price jumps at splits were checked for AAPL and NVDA only.
+
+### Dec 5 example (historical reconstruction)
+
+AAPL, target session Dec 4, 2026, inputs through Dec 3, 2026. Optimized Logistic Regression gave Up with P(Up) = 57.9% against a 55.0% cutoff, low confidence. SPY regime: Bearish, High volatility.
+
+
+### Verification status: verified vs pending
+
+**Verified** (checked against the code or a run on December 5, 2026):
+
+| Item | Basis |
+|---|---|
+| Feature definitions and windows (13 standard, 10 extra, 2 interactions) | `features.py`, `optimization_features.py` |
+| SPY regime and high-volatility rules | `features.py` |
+| Forecast target is next-session close-to-close, not open-to-close | `features.py` |
+| Chronological validation design (3 folds of 63 sessions, minimum 756 rows) | `models.py` |
+| Threshold tuning tries 0.50, 0.45 and 0.55 and ranks by balanced accuracy, then Brier score, then closeness to 0.50 | `optimization.py` |
+| Alpaca Basic data pull and integrity checks for the six symbols | Local run, see `docs/data-report.md` |
+| December 5 AAPL result (Up, 57.9%, low confidence, historical reconstruction) | Recorded from the app |
+
+**Pending technical confirmation** (not yet verified, to be settled with Jvnz and Tiffany):
+
+| Item | Status |
+|---|---|
+| Whether the 55% threshold applies to all stocks or varies per stock | Pending. The saved champion manifest has not been checked. |
+| Which low-confidence rule the backtest should follow (threshold +/- 0.05 in the dashboard, or a fixed 0.45 to 0.55 band in `models.py` and `optimization.py`) | Pending team decision |
+| Execution rules, starting capital, allocation and transaction costs | Pending sign-off. No cost or capital settings were found in `backtest.py`. |
+| 8:15 p.m. ET publication cutoff in `sessions.py` | Not verified by me |
+| Raw price jumps at splits for AMZN and TSLA | Not checked |
+| Validation results for tickers other than AAPL | Not available to me |
+
+No existing model configuration or project snapshot was modified by this PR.
