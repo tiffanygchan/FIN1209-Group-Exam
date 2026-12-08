@@ -21,26 +21,28 @@ The document distinguishes features calculated by the source code from features 
 
 ## 2. Data Provider and Market Data Configuration
 
-The following configuration was reported by Janelle as verified in `src/quantsight/provider.py`.
+The following provider configuration was documented from the project source code in `src/quantsight/provider.py`. Janelle specifically confirmed the splits endpoint and split types. The remaining provider settings still require confirmation against the source code before being treated as fully verified.
 
 | Item | Configuration | Verification |
 |---|---|---|
-| Data feed | SIP | Verified in provider code |
-| Timeframe | 1Day | Verified in provider code |
-| Price adjustment | Raw; splits applied separately | Verified in provider code |
-| Bars endpoint | `/v2/stocks/bars` | Verified in provider code |
-| Splits endpoint | `/v1/corporate-actions` | Verified in provider code |
-| Split types | Forward split and reverse split | Verified in provider code |
-| Data lookback | From 2016-01-01 or earlier | Verified in provider code |
-| Trading sessions | Only completed sessions requested | Verified in provider code |
-| Bar fields | Symbol, session, open, high, low, close, volume | Verified in provider code |
-| Split fields | ID, symbol, session, processed_on, ratio | Verified in provider code |
-| Retry handling | Up to 3 attempts for HTTP 429, 500, 502, 503, and 504 | Verified in provider code |
-| API credentials | `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` environment variables | Verified in provider code |
+| Data feed | SIP | Pending source-code confirmation |
+| Timeframe | 1Day | Pending source-code confirmation |
+| Price adjustment | Raw; splits applied separately | Pending source-code confirmation |
+| Bars endpoint | `/v2/stocks/bars` | Pending source-code confirmation |
+| Splits endpoint | `/v1/corporate-actions` | Confirmed by Janelle |
+| Split types | Forward split and reverse split | Confirmed by Janelle |
+| Data lookback | From 2016-01-01 or earlier | Pending source-code confirmation |
+| Trading sessions | Only completed sessions requested | Pending source-code confirmation |
+| Bar fields | Symbol, session, open, high, low, close, volume | Pending source-code confirmation |
+| Split fields | ID, symbol, session, processed_on, ratio | Pending source-code confirmation |
+| Retry handling | Up to 3 attempts for HTTP 429, 500, 502, 503, and 504 | Pending source-code confirmation |
+| API credentials | `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` environment variables | Pending source-code confirmation |
 
 **Account check:** Janelle reported that the Alpaca dashboard showed Paper Trading and the Basic (free) subscription on December 5, 2026. No paid plan was used.
 
-**Data note:** The application uses completed trading sessions. The reported data cutoff was December 3, 2026.
+**Approved dataset snapshot:** The original approved dataset snapshot runs through December 1, 2026, as documented in the project README.
+
+**Separate application-data check:** Janelle separately reported checking application data through December 3, 2026. This application-data check is not the same as the original approved dataset snapshot.
 
 **Project reference:** [P1]
 
@@ -175,7 +177,7 @@ The market proxy is SPY, as specified by `MARKET_PROXY`.
 | Bullish | Market trend with positive direction | SPY is more than 1% above its 50-session SMA and SMA slope is positive | SPY close 510, SMA 500, positive slope: Bullish | [P2] |
 | Bearish | Market trend with negative direction | SPY is more than 1% below its 50-session SMA and SMA slope is negative | SPY close 490, SMA 500, negative slope: Bearish | [P2] |
 | Sideways | Neither bullish nor bearish condition applies | Default classification when slope is available and neither threshold is met | SPY close 502, SMA 500, but slope is negative: Sideways | [P2] |
-| Market volatility | Recent variability in SPY returns | 20-session annualized volatility | Daily-return standard deviation of 1% gives approximately 15.87% annualized volatility | [P2], [R4] |
+| Market volatility | Recent variability in SPY returns | 20-session annualized volatility | Daily-return standard deviation of 1% gives approximately 15.87% annualized volatility | [P2] |
 | High volatility | Unusually high market volatility compared with its history | Current volatility above the previous 252-session rolling 80th percentile | If the historical 80th-percentile threshold is 20% and current volatility is 24%, High volatility applies | [P2] |
 
 The high-volatility calculation uses `volatility.shift(1)` before calculating the rolling percentile. This excludes the current session from its historical comparison window.
@@ -216,7 +218,7 @@ The following settings were recorded from the project-code review of `src/quants
 | Random Forest random state | 42 | Reported as verified in code |
 | Decision thresholds tested | 0.45, 0.50, and 0.55 | Reported as verified in code |
 | Calibration options | Raw probabilities or sigmoid calibration | Reported as verified in code |
-| Final model selection | Based on validation performance and the Up-call-bias rule | Reported as verified in code |
+| Final model selection | Candidates are ranked by balanced accuracy, then Brier score, then closeness of the decision threshold to 0.50 | Confirmed in reviewer code review |
 | Champion artifact | Stores model specification, feature columns, calibration, and threshold | Reported as verified in code |
 
 **Important:** The settings above describe the optimization configuration. They should not be confused with the final selected model settings. The selected specification, feature columns, calibration, and threshold must be checked in the saved champion manifest.
@@ -271,22 +273,20 @@ Therefore, the forecast target is next-session close-to-close direction, not ope
 
 ## 7. Model Evaluation and Research Notes
 
-Janelle reported the following AAPL optimization results.
+The project README reports the following AAPL matched validation result.
 
 | Evaluation item | Reported result |
 |---|---|
-| Methods compared | 8 |
-| Eligible sessions | 189 |
-| Selected method | Logistic Regression |
-| Logistic Regression accuracy | 57.7% |
-| Always-Up baseline accuracy | 54.5% |
-| Persistence baseline accuracy | 54.0% |
+| Stock | AAPL |
+| Correct predictions | 109 out of 189 |
+| Directional accuracy | 57.67% |
 
-Additional observations reported by Janelle:
+**Source:** Project README, Methodology and Results:  
+https://github.com/tiffanygchan/FIN1209-Group-Exam/blob/main/README.md
 
-- The matched Phase 3 Forest predicted Up on every session, giving it the same accuracy as the Always-Up baseline.
-- Logistic Regression's advantage over Always-Up was approximately 3 percentage points on 189 sessions.
-- These results should not be presented as proof that the model is reliable or consistently profitable.
+These are reported project evaluation results. The 57.67% figure is the matched validation directional accuracy reported in the README. It has not been independently reproduced in this document.
+
+The previously listed Always-Up and Persistence baseline figures have been removed because the reviewer could not trace those figures to the evaluation output provided for review.
 
 ### 7.1 Validation design
 
@@ -299,7 +299,7 @@ The following validation details were recorded in the project-code review and sh
 - The code excludes overlapping future outcomes from training.
 - The minimum training history is 756 usable rows.
 
-This is a chronological held-out validation design. The reported AAPL results should be interpreted cautiously and should not be presented as proof of future performance.
+This is a chronological held-out validation design. The reported AAPL result should be interpreted cautiously and should not be presented as proof of future performance.
 
 ### 7.2 Ticker cohort
 
@@ -311,9 +311,9 @@ The optimization code defines this five-ticker cohort:
 - AMZN
 - TSLA
 
-Janelle's reported results above are for AAPL. Results for the other cohort tickers have not yet been supplied.
+The reported result above is for AAPL. Results for the other cohort tickers have not yet been supplied.
 
-## 8. December 5 Prediction Evidence
+## 8. December 5 Application Prediction Evidence
 
 The following application result was reported by Janelle.
 
@@ -323,10 +323,12 @@ The following application result was reported by Janelle.
 | Prediction | Up |
 | Probability of Up | 57.9% |
 | Confidence | Low-confidence flag |
-| Data cutoff | December 3, 2026 |
+| Application data cutoff | December 3, 2026 |
 | Prediction context | Historical reconstruction |
 
 The application labels this prediction as a historical reconstruction because the pre-open prediction window had already passed.
+
+The December 3 application-data cutoff is separate from the original approved dataset snapshot through December 1, 2026, described in Section 2.
 
 This is one recorded prediction, not evidence of general model accuracy.
 
@@ -338,8 +340,11 @@ The following items remain open until the relevant artifacts or results are chec
 2. Actual selected threshold and calibration setting in the saved manifest.
 3. Exact final champion specification and training-row count for the reported AAPL run.
 4. Validation results for MSFT, NVDA, AMZN, and TSLA.
-5. Whether the reported 57.7% accuracy is the exact metric from the final saved evaluation output.
-6. Whether the dashboard's current prediction artifact matches the same optimization run used for the reported research results.
+5. The saved evaluation output supporting the reported AAPL result of 109 correct predictions out of 189, so the README result can be independently reproduced.
+6. Provider configuration details in `src/quantsight/provider.py` that Janelle did not specifically confirm, including the bars endpoint, timeframe, feed, price adjustment, lookback, completed-session handling, bar fields, retry behavior, and API credential handling.
+7. The exact author and publication metadata for the R3 technical-indicator reference should be checked against the linked repository document before final submission.
+
+These items should remain pending until the relevant source code, saved artifacts, or evaluation outputs have been checked. Remaining confirmations should be coordinated with Janelle and JVNZ.
 
 ## 10. References and Source Files
 
@@ -365,7 +370,7 @@ The following references support the general indicator definitions and calculati
 - **[R2] MACD:** Trading Compendium, *Technical Indicator Reference: Formulas and Parameters*. Provides the conventional MACD 12/26 calculation and 9-period signal-line formula, with references to Gerald Appel's work.  
   https://tradingcompendium.com/en/technical-indicators/referencia
 
-- **[R3] Moving averages:** University of Nebraska–Lincoln research appendix, *Technical Indicator Formulas*. Includes SMA and EMA formulas.  
+- **[R3] Moving averages:** Universidade NOVA de Lisboa (NOVA University Lisbon), RUN institutional repository. The linked document is hosted in this repository and includes technical-indicator formula material. The exact document author and title should be confirmed from its metadata before final submission.  
   https://run.unl.pt/server/api/core/bitstreams/c5eb5a40-e46a-43e7-916d-703a535d076a/content
 
 - **[R4] Volatility:** Economatica, *Formulas for Indicators*. Explains volatility calculated from log returns and annualization using 252 trading sessions for daily data.  
@@ -381,4 +386,4 @@ The following references support the general indicator definitions and calculati
 
 This document provides calculation examples and references while distinguishing standard indicator definitions from QuantSight-specific implementation settings.
 
-Unconfirmed model-artifact details and unavailable ticker evaluation results are explicitly identified rather than assumed.
+Unconfirmed model-artifact details, provider settings, and unavailable ticker evaluation results are explicitly identified rather than assumed.
