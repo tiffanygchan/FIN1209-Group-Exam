@@ -1,6 +1,6 @@
 # Team file
 
-Local onboarding draft for review. The team leader approved the project idea, the responsibility split, and the definition of a backtest win. Individual role acceptance and unverified member details are pending.
+Team onboarding and roster documentation for review. The team leader approved the project idea, the responsibility split, and the definition of a backtest win. Nine members have confirmed their roles and GitHub handles; three member confirmations remain pending.
 
 ## Team
 
@@ -11,22 +11,22 @@ Local onboarding draft for review. The team leader approved the project idea, th
 
 ## Members and roles
 
-| Member | Primary role | Secondary responsibility | Individual acceptance |
-| --- | --- | --- | --- |
-| Tiffany Chan | Project Leader and Lead Developer | Integration and release checks | Pending |
-| Jvnz Xzjien | Backtesting and Profitability Developer | Trading simulation and benchmark tests | Pending |
-| Janelle Dela Cruz | Data and Strategy Developer | Free-data verification, integrity checks, and API limits | Pending |
-| Toni Anne Iglesias | GitHub and Technical Compliance | CI, access, and independent review coordination | Pending |
-| Chelsea Mejica | Strategy Research | Sources and plain-language model rationale | Pending |
-| Francess Villanueva | Technical Indicators Research | Indicator parameters, examples, and sources | Pending |
-| Androu | Application Testing | Reproducible reports and manual regression checks | Pending |
-| Rico Niño Braga | Results Documentation and Verification | Scorecard and independent arithmetic check | Pending |
-| Seannah Jude Borbon | Team Documentation | Onboarding and checkpoint records | Pending |
-| Trisha Zafe | User Guide and Quality Assurance | Setup walkthrough and documentation checks | Pending |
-| Cleon Rosh Holley | Main Presenter and System Demonstration | Script and live demo | Pending |
-| Princess May | Video Editor | Member clips, timing, and final export | Pending |
+| Member | GitHub Username | Primary role | Secondary responsibility | Individual acceptance |
+| --- | --- | --- | --- | --- |
+| Tiffany Chan | [@tiffanygchan](https://github.com/tiffanygchan) | Project Leader and Lead Developer | Integration and release checks | Accepted |
+| Jvnz Xzjien | Pending | Backtesting and Profitability Developer | Trading simulation and benchmark tests | Pending |
+| Janelle Dela Cruz | [@delacruzjanelle05](https://github.com/delacruzjanelle05) | Data and Strategy Developer | Free-data verification, integrity checks, and API limits | Accepted |
+| Toni Anne Iglesias | [@towniian](https://github.com/towniian) | GitHub and Technical Compliance | CI, access, and independent review coordination | Accepted |
+| Chelsea E. Mejica | [@chelseamejica](https://github.com/chelseamejica) | Strategy Research | Sources and plain-language model rationale | Accepted |
+| Francess Villanueva | [@francessvillanueva](https://github.com/francessvillanueva) | Technical Indicators Research | Indicator parameters, examples, and sources | Accepted |
+| Androu | Pending | Application Testing | Reproducible reports and manual regression checks | Pending |
+| Rico Niño Braga | [@Rico-74](https://github.com/Rico-74) | Results Documentation and Verification | Scorecard and independent arithmetic check | Accepted |
+| Seannah Jude Borbon | [@borbonseannah-cyber](https://github.com/borbonseannah-cyber) | Team Documentation | Onboarding and checkpoint records | Accepted |
+| Trisha Zafe | Pending | User Guide and Quality Assurance | Setup walkthrough and documentation checks | Pending |
+| Cleon Rosh Holley | [@cleonholley31-dev](https://github.com/cleonholley31-dev) | Main Presenter and System Demonstration | Script and live demo | Accepted |
+| Princess May C. Saluna | [@CessLunaa](https://github.com/CessLunaa) | Video Editor | Member clips, timing, and final export | Accepted |
 
-See [ROLES.md](ROLES.md) for assignments and contribution evidence. Unverified GitHub handles and any additional roster details are pending member confirmation.
+See [ROLES.md](ROLES.md) for assignments and contribution evidence. Unverified GitHub handles and individual acceptances for Jvnz Xzjien, Androu, and Trisha Zafe remain pending member confirmation.
 
 ## Idea
 
@@ -44,15 +44,15 @@ Educational project, not financial advice. Profitability and predictive accuracy
 
 ## Current checkpoint
 
-- **Last completed checkpoint** — The six onboarding topics have recorded answers. The [December 3 onboarding checkpoint](docs/checkpoints.md) is still in progress while members confirm their roles.
-- **Next step** — Review the documentation PR proposal, collect individual acceptances, and verify write access for each confirmed member. Toni owns task assignment, the GitHub templates, and CI setup.
+- **Last completed checkpoint** — The six onboarding topics have recorded answers. The [December 3 onboarding checkpoint](docs/checkpoints.md) is in progress while the remaining three members confirm their roles.
+- **Next step** — Review the documentation PR proposal, collect the remaining three individual acceptances, and close [Issue #9](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/9) once all confirmations are recorded. Toni owns task assignment, the GitHub templates, and CI setup.
 
 ## Onboarding status
 
 - [x] Repository link opens publicly without signing in.
-- [ ] Write access verified for the full roster. Member account confirmations are pending.
+- [x] Write access verified for the full roster. All 12 group members (owner + 11 collaborators) have accepted repository invitations.
 - [x] Team and project named.
-- [ ] Members and roles confirmed. The team leader approved the assignments. Individual acceptances are pending.
+- [ ] Members and roles confirmed. The team leader approved the assignments. Nine individual acceptances recorded; three remain pending.
 - [x] Idea chosen.
 - [x] Backtest win definition decided.
 - [ ] Complete stock and data-source choice. The stock list and SPY are confirmed. The Alpaca Basic proposal is approved subject to free-tier verification.
