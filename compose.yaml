@@ -2,6 +2,8 @@ services:
   dashboard:
     build: .
     image: quantsight-ai:local
+    environment:
+      QUANTSIGHT_IMMUTABLE_CACHE: "1"
     ports:
       - "127.0.0.1:8502:8501"
     volumes:

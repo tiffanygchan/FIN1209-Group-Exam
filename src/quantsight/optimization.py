@@ -5,6 +5,7 @@ from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from pathlib import Path
+import os
 import sqlite3
 from statistics import mean
 
@@ -109,6 +110,8 @@ def cached_research_frame(database: Path, ticker: str) -> tuple[MarketSnapshot, 
     allowed = tuple(schedule.index[schedule.index < OPTIMIZATION_CUTOFF])
     as_of = schedule.loc[allowed[-1], "available_at"].to_pydatetime()
     uri = database.resolve().as_uri() + "?mode=ro"
+    if os.environ.get("QUANTSIGHT_IMMUTABLE_CACHE") == "1":
+        uri += "&immutable=1"
     with closing(sqlite3.connect(uri, uri=True)) as connection:
         connection.execute("BEGIN")
         available = connection.execute("""

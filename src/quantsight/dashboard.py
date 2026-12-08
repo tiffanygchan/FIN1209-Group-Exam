@@ -7,6 +7,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import pickle
+import os
 import sqlite3
 
 import pandas as pd
@@ -89,6 +90,8 @@ def read_market(path: Path, ticker: str) -> Market:
     if not path.is_file():
         raise DashboardUnavailable("No local Alpaca cache was found. Use the project’s setup_alpaca.sh to populate it.")
     uri = path.resolve().as_uri() + "?mode=ro"
+    if os.environ.get("QUANTSIGHT_IMMUTABLE_CACHE") == "1":
+        uri += "&immutable=1"
     symbols = (ticker, MARKET_PROXY)
     try:
         with closing(sqlite3.connect(uri, uri=True)) as connection:
