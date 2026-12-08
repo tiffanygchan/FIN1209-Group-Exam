@@ -1,0 +1,609 @@
+"""Command-line runner for a frozen, existing-prediction profitability evaluation.
+
+This runner only reads cached market data. It never trains models, refreshes data,
+or manufactures prediction rows. See ``docs/backtesting-evaluation-runner.md``.
+"""
+
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import platform
+import sqlite3
+import sys
+from typing import Any
+
+import pandas as pd
+
+from quantsight.data import MarketSnapshot, _snapshot
+from quantsight.profitability import (
+    LIVE_SOURCE,
+    REPLAY_SOURCE,
+    ProfitabilityConfig,
+    ProfitabilityResult,
+    _normalize_predictions,
+    _timing_eligibility,
+    _bar_problem,
+    run_profitability,
+)
+from quantsight.sessions import completed_sessions, sessions
+
+
+KNOWN_SOURCES = (REPLAY_SOURCE, LIVE_SOURCE)
+REQUIRED_CACHE_COLUMNS = {
+    "bars": {"symbol", "session", "open", "high", "low", "close", "volume", "fetched_at"},
+    "coverage": {"symbol", "session", "checked_at"},
+    "splits": {"id", "symbol", "session", "processed_on", "ratio"},
+}
+PREDICTION_REQUIRED = {
+    "ticker", "origin_date", "target_date", "model", "predicted_up", "actual_up",
+    "source_type", "issued_at", "fit_cutoff", "selection_cutoff", "snapshot_id",
+    "model_version",
+}
+
+
+class EvaluationInputError(ValueError):
+    """Raised when inputs cannot safely support the requested evaluation."""
+
+
+@dataclass(frozen=True)
+class ValidationReport:
+    """Readiness checks and coverage counts; no financial results are calculated."""
+
+    ready: bool
+    errors: tuple[str, ...]
+    warnings: tuple[str, ...]
+    model_ids: tuple[str, ...]
+    source_types: tuple[str, ...]
+    prediction_count: int
+    ticker_counts: dict[str, int]
+    timing_ineligible_count: int
+    coverage_by_model_source: dict[tuple[str, str], dict[str, int | float]]
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _load_config(path: Path) -> dict[str, Any]:
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise EvaluationInputError(f"Cannot read JSON configuration {path}: {error}") from error
+    if not isinstance(config, dict):
+        raise EvaluationInputError("Configuration must be a JSON object.")
+    required = {
+        "evaluation_kind", "run_id", "run_label", "configuration_version",
+        "starting_capital", "allocations", "transaction_cost_rate", "slippage_rate",
+        "confidence_band", "primary_model", "comparison_model", "model_versions",
+        "model_thresholds", "expected_periods_by_source", "snapshot_start", "snapshot_end",
+        "snapshot_as_of", "data_cutoff_at", "approved_cache_sha256", "expected_snapshot_ids",
+    }
+    missing = sorted(required - set(config))
+    if missing:
+        raise EvaluationInputError(f"Configuration is missing required values: {', '.join(missing)}")
+    if config["evaluation_kind"] not in {"official", "synthetic_test"}:
+        raise EvaluationInputError("evaluation_kind must be 'official' or 'synthetic_test'.")
+    if not config["primary_model"] or not config["comparison_model"] or config["primary_model"] == config["comparison_model"]:
+        raise EvaluationInputError("Configure distinct, exact primary and comparison model identifiers.")
+    if config["evaluation_kind"] == "synthetic_test" and "synthetic" not in str(config["run_label"]).lower():
+        raise EvaluationInputError("Synthetic configurations must clearly include 'SYNTHETIC' in run_label.")
+    try:
+        for source, period in config["expected_periods_by_source"].items():
+            if source not in KNOWN_SOURCES:
+                raise EvaluationInputError(f"Unsupported configured prediction source: {source!r}.")
+            if not isinstance(period, dict) or not {"start_date", "end_date", "session_count"} <= set(period):
+                raise EvaluationInputError(
+                    f"Each {source} period needs start_date, end_date, and session_count."
+                )
+            start, end = date.fromisoformat(period["start_date"]), date.fromisoformat(period["end_date"])
+            count = int(period["session_count"])
+            actual_count = len(sessions(start, end))
+            if count <= 0 or count != actual_count:
+                raise EvaluationInputError(
+                    f"Configured {source} session_count {count} does not match its exchange-calendar count {actual_count}."
+                )
+    except (TypeError, ValueError) as error:
+        if isinstance(error, EvaluationInputError):
+            raise
+        raise EvaluationInputError(f"Invalid source-specific evaluation period: {error}") from error
+    if not config["expected_periods_by_source"]:
+        raise EvaluationInputError("Configure at least one source-specific evaluation period.")
+    try:
+        _profitability_config(config, next(iter(config["expected_periods_by_source"])), "validation", datetime.now(timezone.utc))
+    except (KeyError, TypeError, ValueError) as error:
+        raise EvaluationInputError(f"Invalid profitability configuration: {error}") from error
+    return config
+
+
+def _read_only_connection(path: Path) -> sqlite3.Connection:
+    if not path.is_file():
+        raise EvaluationInputError(f"Cached market database does not exist: {path}")
+    uri = path.resolve().as_uri() + "?mode=ro"
+    try:
+        connection = sqlite3.connect(uri, uri=True)
+        connection.row_factory = sqlite3.Row
+        return connection
+    except sqlite3.Error as error:
+        raise EvaluationInputError(f"Cannot open cached market database read-only: {error}") from error
+
+
+def _validate_cache_schema(connection: sqlite3.Connection) -> None:
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    missing_tables = set(REQUIRED_CACHE_COLUMNS) - tables
+    if missing_tables:
+        raise EvaluationInputError(f"Market cache is missing tables: {', '.join(sorted(missing_tables))}.")
+    for table, required in REQUIRED_CACHE_COLUMNS.items():
+        columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+        missing_columns = required - columns
+        if missing_columns:
+            raise EvaluationInputError(
+                f"Market cache table {table} is missing columns: {', '.join(sorted(missing_columns))}."
+            )
+
+
+def _source_sessions(config: dict[str, Any], source: str) -> tuple[date, ...]:
+    period = config["expected_periods_by_source"][source]
+    return tuple(sessions(date.fromisoformat(period["start_date"]),
+                          date.fromisoformat(period["end_date"])).index)
+
+
+def _source_timing(row: pd.Series) -> tuple[bool, str | None]:
+    target = row.target_date
+    origin = row.origin_date
+    if origin is None or pd.isna(origin):
+        return False, "origin_date_missing"
+    schedule = sessions(origin, target)
+    target_row = schedule.loc[target]
+    available_at = {day: value.to_pydatetime() for day, value in schedule.available_at.items()}
+    return _timing_eligibility(row, target, target_row.opens_at.to_pydatetime(), available_at)
+
+
+def _coverage_counts(frame: pd.DataFrame, config: dict[str, Any]) -> dict[tuple[str, str], dict[str, int | float]]:
+    results: dict[tuple[str, str], dict[str, int | float]] = {}
+    tickers = tuple(str(ticker).upper() for ticker in config["allocations"])
+    models = (config["primary_model"], config["comparison_model"])
+    for source in config["expected_periods_by_source"]:
+        expected = len(tickers) * len(_source_sessions(config, source))
+        target_days = set(_source_sessions(config, source))
+        for model in models:
+            rows = frame.loc[
+                frame.model.eq(model) & frame.source_type.eq(source)
+                & frame.ticker.isin(tickers) & frame.target_date.isin(target_days)
+            ].drop_duplicates(
+                ["ticker", "target_date", "model", "source_type"], keep="first",
+            )
+            supplied = len(rows)
+            eligible = int(rows.timing_eligible.sum()) if "timing_eligible" in rows else int(rows._timing_ok.sum())
+            scored = int(rows.scoring_eligible.sum()) if "scoring_eligible" in rows else int(rows._scoring_ok.sum())
+            missing = max(expected - supplied, 0)
+            excluded = max(supplied - eligible, 0)
+            unscored = max(eligible - scored, 0)
+            results[(model, source)] = {
+                "expected": expected,
+                "supplied": supplied,
+                "eligible": eligible,
+                "scored": scored,
+                "missing": missing,
+                "excluded": excluded,
+                "unscored": unscored,
+                "coverage_rate": 100.0 * scored / expected if expected else 0.0,
+            }
+    return results
+
+
+def validate_files(cache_path: str | Path, prediction_path: str | Path,
+                   config_path: str | Path) -> ValidationReport:
+    """Check schemas, provenance, dates, timing and coverage without simulating P&L."""
+    cache, prediction_file, config_file = map(Path, (cache_path, prediction_path, config_path))
+    config = _load_config(config_file)
+    errors: list[str] = []
+    warnings: list[str] = []
+    if config["evaluation_kind"] == "official" and set(config["allocations"]) != {
+        "AAPL", "MSFT", "NVDA", "AMZN", "TSLA",
+    }:
+        errors.append("official portfolio allocations must cover AAPL, MSFT, NVDA, AMZN, and TSLA exactly")
+    if not prediction_file.is_file():
+        raise EvaluationInputError(f"Prediction records file does not exist: {prediction_file}")
+    try:
+        raw = pd.read_csv(prediction_file)
+    except Exception as error:
+        raise EvaluationInputError(f"Cannot read prediction records CSV: {error}") from error
+    missing_columns = PREDICTION_REQUIRED - set(raw.columns)
+    if missing_columns:
+        raise EvaluationInputError(
+            f"Prediction records are missing required columns: {', '.join(sorted(missing_columns))}."
+        )
+    supplied_sources = raw.source_type.astype("string").str.strip()
+    if supplied_sources.isna().any() or not supplied_sources.isin(KNOWN_SOURCES).all():
+        errors.append(
+            "Every prediction must explicitly use source_type 'historical_reconstruction' or 'live_forecast'"
+        )
+    if raw.empty:
+        warnings.append("no prediction records were supplied; configured model/source groups have zero coverage")
+    try:
+        frame = _normalize_predictions(raw)
+    except (TypeError, ValueError) as error:
+        raise EvaluationInputError(f"Invalid prediction records: {error}") from error
+    expected_models = {config["primary_model"], config["comparison_model"]}
+    observed_models = set(frame.model.astype(str))
+    unknown_models = observed_models - expected_models
+    if unknown_models:
+        errors.append(f"unconfigured model identifiers: {', '.join(sorted(unknown_models))}")
+    missing_models = expected_models - observed_models
+    if missing_models and not frame.empty:
+        for model in sorted(missing_models):
+            role = "primary" if model == config["primary_model"] else "comparison"
+            errors.append(f"configured {role} model {model!r} unavailable; no exact prediction identifier found")
+    if frame.empty:
+        errors.append("no prediction records; exact configured model identifiers cannot be verified")
+    sources = set(config["expected_periods_by_source"])
+    observed_sources = set(frame.source_type.astype(str))
+    if observed_sources - sources:
+        errors.append(f"source_type not configured: {', '.join(sorted(observed_sources - sources))}")
+    if frame.duplicated(["ticker", "target_date", "model", "source_type"]).any():
+        errors.append("duplicate ticker/target_date/model/source_type predictions would inflate coverage")
+    ticker_set = {str(ticker).upper() for ticker in config["allocations"]}
+    observed_tickers = set(frame.ticker.astype(str))
+    if observed_tickers - ticker_set:
+        errors.append(f"prediction tickers outside configured portfolio: {', '.join(sorted(observed_tickers - ticker_set))}")
+    missing_tickers = ticker_set - observed_tickers
+    if missing_tickers and not frame.empty:
+        errors.append(f"ticker coverage missing configured tickers: {', '.join(sorted(missing_tickers))}")
+    for source in sources:
+        target_days = set(_source_sessions(config, source))
+        source_rows = frame.loc[frame.source_type.eq(source)]
+        outside = source_rows.loc[~source_rows.target_date.isin(target_days)]
+        if not outside.empty:
+            errors.append(f"{source} predictions fall outside its configured evaluation dates")
+        if source_rows.empty:
+            warnings.append(f"{source} has no prediction records; its configured coverage will be zero")
+
+    try:
+        snapshot_start = date.fromisoformat(config["snapshot_start"])
+        snapshot_end = date.fromisoformat(config["snapshot_end"])
+        snapshot_as_of = datetime.fromisoformat(config["snapshot_as_of"])
+    except (TypeError, ValueError) as error:
+        raise EvaluationInputError(f"Invalid snapshot date or timestamp: {error}") from error
+    if snapshot_as_of.utcoffset() is None:
+        raise EvaluationInputError("snapshot_as_of must include a timezone.")
+    if _sha256(cache) != str(config["approved_cache_sha256"]).lower():
+        errors.append("market cache SHA-256 does not match approved_cache_sha256")
+    configured_sessions = {day for source in sources for day in _source_sessions(config, source)}
+    if min(configured_sessions) < snapshot_start or max(configured_sessions) > snapshot_end:
+        errors.append("snapshot date range does not contain all configured source evaluation periods")
+    snapshots: dict[str, MarketSnapshot] = {}
+    try:
+        with closing(_read_only_connection(cache)) as connection:
+            _validate_cache_schema(connection)
+            full_schedule = sessions(snapshot_start, snapshot_end)
+            eligible = tuple(completed_sessions(full_schedule, snapshot_as_of).index)
+            if not configured_sessions.issubset(set(eligible)):
+                errors.append("snapshot cutoff does not include every configured evaluation session")
+            if not eligible:
+                errors.append("snapshot has no completed and published exchange sessions")
+            for ticker in ticker_set:
+                try:
+                    snapshots[ticker] = _snapshot(
+                        connection, ticker, (ticker, "SPY"), eligible,
+                        snapshot_start, snapshot_end, snapshot_as_of, None,
+                    )
+                except Exception as error:
+                    errors.append(f"cannot build {ticker}/SPY snapshot: {error}")
+    except EvaluationInputError:
+        raise
+    except sqlite3.Error as error:
+        raise EvaluationInputError(f"Cannot inspect cache schema/snapshot: {error}") from error
+    expected_ids = config["expected_snapshot_ids"]
+    for ticker, snapshot in snapshots.items():
+        if expected_ids.get(ticker) != snapshot.snapshot_id:
+            errors.append(f"snapshot ID mismatch for {ticker}")
+    if not frame.empty:
+        for _, row in frame.iterrows():
+            ticker = str(row.ticker)
+            if ticker in snapshots and str(row.snapshot_id) != snapshots[ticker].snapshot_id:
+                errors.append(f"prediction snapshot ID mismatch for {ticker} {row.target_date}")
+            declared_version = config["model_versions"].get(str(row.model))
+            if not declared_version or str(row.model_version) != str(declared_version):
+                errors.append(f"model version mismatch or unavailable for exact model {row.model}")
+    timing_flags: list[bool] = []
+    timing_reasons: list[str | None] = []
+    for _, row in frame.iterrows():
+        try:
+            eligible, reason = _source_timing(row)
+        except Exception:
+            eligible, reason = False, "target_or_origin_not_in_exchange_calendar"
+        timing_flags.append(eligible)
+        timing_reasons.append(reason)
+    frame["_timing_ok"] = timing_flags
+    frame["_timing_reason"] = timing_reasons
+    frame["_scoring_ok"] = frame._timing_ok & frame.actual_up.notna()
+    late = frame.loc[~frame._timing_ok]
+    if not late.empty:
+        reasons = sorted(set(late._timing_reason.dropna().astype(str)))
+        warnings.append(
+            f"{len(late)} prediction(s) fail timing eligibility and will be excluded: {', '.join(reasons)}"
+        )
+    if not frame.empty:
+        for ticker, snapshot in snapshots.items():
+            dates = {day for source in sources for day in _source_sessions(config, source)}
+            ticker_bars = {bar.session: bar for bar in snapshot.rows.bars if bar.symbol.upper() == ticker}
+            for target in dates:
+                if target in snapshot.missing_sessions.get(ticker, ()):
+                    warnings.append(f"missing required evaluation prices for {ticker} {target}")
+                elif target in ticker_bars:
+                    problem = _bar_problem(ticker_bars[target])
+                    if problem:
+                        warnings.append(f"invalid required evaluation price for {ticker} {target}: {problem}")
+    counts = _coverage_counts(frame, config)
+    for (model, source), counts_row in counts.items():
+        if counts_row["missing"]:
+            warnings.append(f"{model}/{source} is missing {counts_row['missing']} expected predictions")
+    ticker_counts = {ticker: int(frame.ticker.eq(ticker).sum()) for ticker in sorted(ticker_set)}
+    return ValidationReport(
+        ready=not errors, errors=tuple(dict.fromkeys(errors)), warnings=tuple(dict.fromkeys(warnings)),
+        model_ids=tuple(sorted(observed_models)), source_types=tuple(sorted(observed_sources)),
+        prediction_count=len(frame), ticker_counts=ticker_counts,
+        timing_ineligible_count=int((~frame._timing_ok).sum()), coverage_by_model_source=counts,
+    )
+
+
+def _profitability_config(config: dict[str, Any], source: str, revision: str,
+                          run_timestamp: datetime | None = None) -> ProfitabilityConfig:
+    period = config["expected_periods_by_source"][source]
+    thresholds = {
+        (ticker, model): value
+        for ticker, models in config["model_thresholds"].items()
+        for model, value in models.items()
+    }
+    return ProfitabilityConfig(
+        starting_capital=float(config["starting_capital"]),
+        allocations=config["allocations"],
+        transaction_cost_rate=float(config["transaction_cost_rate"]),
+        slippage_rate=float(config["slippage_rate"]),
+        confidence_band=float(config["confidence_band"]),
+        primary_model=str(config["primary_model"]),
+        comparison_model=str(config["comparison_model"]),
+        model_thresholds=thresholds,
+        start_date=date.fromisoformat(period["start_date"]),
+        end_date=date.fromisoformat(period["end_date"]),
+        run_timestamp=run_timestamp or datetime.now(timezone.utc),
+        run_id=str(config["run_id"]), run_label=str(config["run_label"]),
+        configuration_version=str(config["configuration_version"]),
+        code_revision=revision,
+        data_cutoff_at=datetime.fromisoformat(config["data_cutoff_at"]),
+    )
+
+
+def _git_revision() -> tuple[str, bool]:
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    try:
+        revision = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], check=True,
+            capture_output=True, text=True,
+        ).stdout.strip()
+        dirty = bool(subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain"], check=True,
+            capture_output=True, text=True,
+        ).stdout.strip())
+        return revision, dirty
+    except (OSError, subprocess.CalledProcessError):
+        return "unavailable", True
+
+
+def _combine_results(results: list[ProfitabilityResult], coverage: dict[tuple[str, str], dict[str, int | float]],
+                     config: dict[str, Any], predictions: pd.DataFrame) -> ProfitabilityResult:
+    if not results:
+        raise EvaluationInputError("No configured prediction source has executable records.")
+    combine = lambda name: pd.concat([getattr(result, name) for result in results], ignore_index=True)
+    summary = combine("summary")
+    existing = {(str(row.model), str(row.source_type)) for _, row in summary.iterrows()}
+    for (model, source), values in coverage.items():
+        if (model, source) not in existing:
+            summary = pd.concat([summary, pd.DataFrame([{
+                "model": model, "role": "primary" if model == config["primary_model"] else "comparison",
+                "source_type": source, "start_date": config["expected_periods_by_source"][source]["start_date"],
+                "end_date": config["expected_periods_by_source"][source]["end_date"],
+                "sample_size": 0, "scored_predictions": 0, "correct_predictions": 0,
+                "incorrect_predictions": 0, "directional_accuracy": pd.NA,
+                "strategy_net_profit_loss": pd.NA, "strategy_net_return": pd.NA,
+                "benchmark_net_profit_loss": pd.NA, "benchmark_net_return": pd.NA,
+                "excess_return_percentage_points": pd.NA, "complete": False,
+            }])], ignore_index=True)
+    coverage_columns = {
+        "expected_prediction_count": "expected", "supplied_prediction_count": "supplied",
+        "eligible_prediction_count": "eligible", "scored_prediction_count": "scored",
+        "missing_prediction_count": "missing", "excluded_prediction_count": "excluded",
+        "unscored_prediction_count": "unscored", "coverage_rate": "coverage_rate",
+    }
+    for output, key in coverage_columns.items():
+        summary[output] = [coverage.get((str(row.model), str(row.source_type)), {}).get(key, 0)
+                           for _, row in summary.iterrows()]
+    summary["expected_session_count"] = [
+        len(_source_sessions(config, str(row.source_type))) for _, row in summary.iterrows()
+    ]
+    summary["incorrect_predictions"] = summary["scored_prediction_count"] - summary["correct_predictions"].fillna(0)
+    exclusions = combine("exclusions")
+    present = {(str(row.ticker), row.target_date, str(row.model), str(row.source_type))
+               for _, row in predictions.iterrows()}
+    missing_rows = []
+    for source in config["expected_periods_by_source"]:
+        for model in (config["primary_model"], config["comparison_model"]):
+            for ticker in config["allocations"]:
+                for target in _source_sessions(config, source):
+                    if (str(ticker), target, str(model), str(source)) not in present:
+                        missing_rows.append({
+                            "ticker": ticker, "target_date": target, "model": model,
+                            "source_type": source, "reason": "prediction_missing",
+                        })
+    if missing_rows:
+        exclusions = pd.concat([exclusions, pd.DataFrame(missing_rows)], ignore_index=True)
+    if not exclusions.empty:
+        exclusion_keys = [name for name in ("ticker", "target_date", "model", "source_type", "reason")
+                          if name in exclusions.columns]
+        exclusions = exclusions.drop_duplicates(exclusion_keys, keep="first")
+    complete = bool(results) and all(result.complete for result in results)
+    complete = complete and all(
+        bool(row.complete) for _, row in summary.iterrows()
+    )
+    return ProfitabilityResult(
+        summary=summary, prediction_records=combine("prediction_records"),
+        trade_ledger=combine("trade_ledger"), daily_portfolio=combine("daily_portfolio"),
+        benchmark_daily=combine("benchmark_daily"),
+        benchmark_performance=combine("benchmark_performance"), exclusions=exclusions,
+        low_confidence=combine("low_confidence"), complete=complete,
+        incomplete_reasons=tuple(dict.fromkeys(reason for result in results for reason in result.incomplete_reasons)),
+    )
+
+
+def run_files(cache_path: str | Path, prediction_path: str | Path, config_path: str | Path,
+              output_dir: str | Path, *, official_authorized: bool = False) -> ProfitabilityResult:
+    """Run the existing calculator and write separate, checksummed result files."""
+    cache, prediction_file, config_file, output = map(Path, (cache_path, prediction_path, config_path, output_dir))
+    config = _load_config(config_file)
+    if output.exists():
+        raise EvaluationInputError(f"Output directory already exists; refusing to overwrite: {output}")
+    if config["evaluation_kind"] == "official":
+        if config.get("official_evaluation_authorized") is not True or not official_authorized:
+            raise EvaluationInputError(
+                "Official execution requires separate approval in the frozen config and an explicit CLI confirmation."
+            )
+        if any("synthetic" in part.lower() or "backtesting-dry-run" in part.lower()
+               for part in output.parts):
+            raise EvaluationInputError("Official outputs cannot be written into the synthetic dry-run folder.")
+    elif ("official" in {part.lower() for part in output.parts}
+          or not ("synthetic" in output.name.lower() or "dry-run" in output.name.lower())):
+        raise EvaluationInputError(
+            "Synthetic outputs need a separate directory labeled synthetic or dry-run, not official."
+        )
+    try:
+        initial_hashes = {
+            "market_cache": _sha256(cache), "predictions": _sha256(prediction_file),
+            "configuration": _sha256(config_file),
+        }
+    except OSError as error:
+        raise EvaluationInputError(f"Cannot read one or more evaluation inputs: {error}") from error
+    report = validate_files(cache, prediction_file, config_file)
+    if not report.ready:
+        raise EvaluationInputError("Inputs are not ready: " + "; ".join(report.errors))
+    frame = _normalize_predictions(pd.read_csv(prediction_file))
+    revision, dirty = _git_revision()
+    if config["evaluation_kind"] == "official" and dirty:
+        raise EvaluationInputError("Official evaluation requires a clean, committed source revision.")
+    snapshots: dict[str, MarketSnapshot] = {}
+    snapshot_start, snapshot_end = date.fromisoformat(config["snapshot_start"]), date.fromisoformat(config["snapshot_end"])
+    snapshot_as_of = datetime.fromisoformat(config["snapshot_as_of"])
+    with closing(_read_only_connection(cache)) as connection:
+        eligible = tuple(completed_sessions(sessions(snapshot_start, snapshot_end), snapshot_as_of).index)
+        for ticker in config["allocations"]:
+            snapshots[ticker] = _snapshot(
+                connection, ticker, (ticker, "SPY"), eligible, snapshot_start, snapshot_end,
+                snapshot_as_of, None,
+            )
+    run_started_at = datetime.now(timezone.utc)
+    results = []
+    for source in config["expected_periods_by_source"]:
+        for model in (config["primary_model"], config["comparison_model"]):
+            group_frame = frame.loc[frame.source_type.eq(source) & frame.model.eq(model)].copy()
+            if group_frame.empty:
+                continue
+            group_result = run_profitability(
+                group_frame, snapshots, _profitability_config(config, source, revision, run_started_at),
+                model_identifiers=(model,),
+            )
+            group_result.summary["role"] = "primary" if model == config["primary_model"] else "comparison"
+            results.append(group_result)
+    combined = _combine_results(results, report.coverage_by_model_source, config, frame)
+    current_hashes = {
+        "market_cache": _sha256(cache), "predictions": _sha256(prediction_file),
+        "configuration": _sha256(config_file),
+    }
+    if current_hashes != initial_hashes:
+        raise EvaluationInputError("An input changed during evaluation; refusing to write results.")
+    output.mkdir(parents=True, exist_ok=False)
+    frames = {
+        "summary_scorecard.csv": combined.summary,
+        "prediction_ledger.csv": combined.prediction_records,
+        "trade_ledger.csv": combined.trade_ledger,
+        "daily_portfolio.csv": combined.daily_portfolio,
+        "benchmark_daily.csv": combined.benchmark_daily,
+        "benchmark_performance.csv": combined.benchmark_performance,
+        "exclusions.csv": combined.exclusions,
+        "low_confidence.csv": combined.low_confidence,
+    }
+    for filename, table in frames.items():
+        table.to_csv(output / filename, index=False)
+    manifest = {
+        "evaluation_kind": config["evaluation_kind"], "run_id": config["run_id"],
+        "run_label": config["run_label"], "configuration_version": config["configuration_version"],
+        "source_revision": revision, "working_tree_dirty": dirty,
+        "source_revision_is_final_test_commit": False,
+        "run_timestamp_utc": run_started_at.isoformat(),
+        "runtime": {"python": sys.version.split()[0], "platform": platform.platform()},
+        "input_sha256": initial_hashes,
+        "snapshot_ids": config["expected_snapshot_ids"],
+        "expected_periods_by_source": config["expected_periods_by_source"],
+        "prediction_sources": list(config["expected_periods_by_source"]),
+        "output_sha256": {name: _sha256(output / name) for name in frames},
+        "validation_warnings": report.warnings,
+        "incomplete_reasons": combined.incomplete_reasons,
+    }
+    (output / "reproducibility_manifest.json").write_text(
+        json.dumps(manifest, indent=2, default=str) + "\n", encoding="utf-8",
+    )
+    return combined
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cache", required=True, help="Path to existing read-only SQLite market cache")
+    parser.add_argument("--predictions", required=True, help="Path to existing prediction-record CSV")
+    parser.add_argument("--config", required=True, help="Path to explicitly approved JSON configuration")
+    parser.add_argument("--output-dir", required=True, help="New, separate output directory")
+    parser.add_argument("--validate-only", action="store_true", help="Check readiness without calculating results")
+    parser.add_argument(
+        "--confirm-official-evaluation", action="store_true",
+        help="Explicit second confirmation, required in addition to authorized official config.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        if args.validate_only:
+            report = validate_files(args.cache, args.predictions, args.config)
+            print(json.dumps({
+                "ready": report.ready, "errors": report.errors, "warnings": report.warnings,
+                "model_ids": report.model_ids, "source_types": report.source_types,
+                "prediction_count": report.prediction_count,
+                "timing_ineligible_count": report.timing_ineligible_count,
+                "coverage_by_model_source": {f"{model}|{source}": values
+                                             for (model, source), values in report.coverage_by_model_source.items()},
+            }, indent=2, default=str))
+            return 0 if report.ready else 2
+        result = run_files(
+            args.cache, args.predictions, args.config, args.output_dir,
+            official_authorized=args.confirm_official_evaluation,
+        )
+        print(f"Wrote {len(result.summary)} model/source scorecard rows to {args.output_dir}")
+        print(f"Financial results complete: {result.complete}")
+        return 0
+    except EvaluationInputError as error:
+        print(f"Evaluation runner: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
