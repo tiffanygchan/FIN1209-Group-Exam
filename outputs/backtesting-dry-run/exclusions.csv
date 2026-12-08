@@ -1,1 +1,1 @@
-run_label,ticker,target_date,model,source_type,reason
+run_label,ticker,target_date,model,source_type,reason,run_id,configuration_version,code_revision,run_timestamp,data_cutoff_at

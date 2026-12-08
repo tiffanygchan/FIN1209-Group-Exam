@@ -31,6 +31,7 @@ PREDICTION_COLUMNS = (
     "ticker", "origin_date", "target_date", "model", "predicted_up", "probability_up",
     "threshold", "low_confidence", "actual_up", "correct", "source_type", "issued_at",
     "fit_cutoff", "selection_cutoff", "snapshot_id", "model_version", "policy",
+    "run_id", "run_label", "configuration_version", "code_revision", "run_timestamp", "data_cutoff_at",
     "target_open", "target_close",
     "scoring_eligible", "timing_eligible", "trading_eligible",
     "exclusion_reason",
@@ -58,6 +59,11 @@ class ProfitabilityConfig:
     start_date: date | None = None
     end_date: date | None = None
     run_timestamp: datetime | None = None
+    run_id: str | None = None
+    run_label: str | None = None
+    configuration_version: str | None = None
+    code_revision: str | None = None
+    data_cutoff_at: datetime | None = None
 
     def __post_init__(self) -> None:
         allocations = {str(ticker).strip().upper(): float(amount)
@@ -85,6 +91,10 @@ class ProfitabilityConfig:
             raise ValueError("Start date must be on or before end date.")
         if self.run_timestamp is not None and self.run_timestamp.utcoffset() is None:
             raise ValueError("Run timestamp must include a timezone.")
+        if self.data_cutoff_at is not None and self.data_cutoff_at.utcoffset() is None:
+            raise ValueError("Data cutoff timestamp must include a timezone.")
+        if self.run_label is not None and not self.run_label.strip():
+            raise ValueError("Run label must be nonempty when provided.")
         for key, threshold in self.model_thresholds.items():
             if (not isinstance(key, tuple) or len(key) != 2 or
                     not 0 <= float(threshold) <= 1 or not isfinite(float(threshold))):
@@ -169,9 +179,6 @@ def run_profitability(
     _reject_duplicate_predictions(frame)
     prediction_records, prediction_exclusions = _prepare_predictions(frame, full_schedule, prices, config)
     exclusions.extend(prediction_exclusions)
-    exclusions.extend(_missing_prediction_exclusions(prediction_records, models, evaluation_days,
-                                                     config.allocations))
-
     trades: list[dict[str, Any]] = []
     daily_rows: list[dict[str, Any]] = []
     benchmark_rows: list[dict[str, Any]] = []
@@ -179,77 +186,117 @@ def run_profitability(
     summaries: list[dict[str, Any]] = []
     incomplete_reasons: list[str] = []
 
+    source_types = tuple(dict.fromkeys(prediction_records.source_type.astype(str)))
+    missing_by_group: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for model in models:
-        model_rows = prediction_records.loc[prediction_records.model.eq(model)]
-        model_trades, model_daily, strategy_complete, strategy_reasons = _simulate_strategy(
-            model_rows, prices, schedule, config, model,
-        )
-        benchmark_daily, benchmark_summary, benchmark_complete, benchmark_reasons = _simulate_benchmark(
-            prices, schedule, config, model,
-        )
-        trades.extend(model_trades)
-        daily_rows.extend(model_daily)
-        benchmark_rows.extend(benchmark_daily)
-        benchmark_summaries.append(benchmark_summary)
-        incomplete_reasons.extend(strategy_reasons)
-        incomplete_reasons.extend(benchmark_reasons)
+        for source_type in source_types:
+            group_rows = prediction_records.loc[
+                prediction_records.model.eq(model)
+                & prediction_records.source_type.eq(source_type)
+            ]
+            missing = _missing_prediction_exclusions(
+                group_rows, (model,), source_type, evaluation_days, config.allocations,
+            )
+            missing_by_group[(model, source_type)] = missing
+            exclusions.extend(missing)
 
-        score = _directional_score(model_rows)
-        complete = strategy_complete and benchmark_complete
-        strategy_ending = model_daily[-1]["ending_value"] if model_daily else None
-        benchmark_ending = benchmark_summary["ending_value"] if benchmark_complete else None
-        if not strategy_complete:
-            strategy_ending = None
-        if not benchmark_complete:
-            benchmark_ending = None
-        strategy_profit = strategy_ending - config.starting_capital if strategy_ending is not None else None
-        benchmark_profit = benchmark_ending - config.starting_capital if benchmark_ending is not None else None
-        strategy_return = strategy_profit / config.starting_capital if strategy_profit is not None else None
-        benchmark_return = benchmark_profit / config.starting_capital if benchmark_profit is not None else None
-        excess = (100 * (strategy_return - benchmark_return)
-                  if strategy_return is not None and benchmark_return is not None else None)
+            model_trades, model_daily, strategy_complete, strategy_reasons = _simulate_strategy(
+                group_rows, prices, schedule, config, model, source_type,
+            )
+            benchmark_daily, benchmark_summary, benchmark_complete, benchmark_reasons = _simulate_benchmark(
+                prices, schedule, config, model, source_type,
+            )
+            trades.extend(model_trades)
+            daily_rows.extend(model_daily)
+            benchmark_rows.extend(benchmark_daily)
+            benchmark_summaries.append(benchmark_summary)
+            incomplete_reasons.extend(strategy_reasons)
+            incomplete_reasons.extend(benchmark_reasons)
 
-        model_trade_rows = [row for row in model_trades if row["status"] == "completed"]
-        wins = sum(row["net_profit_loss"] > 1e-12 for row in model_trade_rows)
-        losses = sum(row["net_profit_loss"] < -1e-12 for row in model_trade_rows)
-        break_even = len(model_trade_rows) - wins - losses
-        total_costs = sum(row["entry_cost"] + row["exit_cost"] for row in model_trades)
-        benchmark_costs = benchmark_summary["total_transaction_costs"]
-        positive = strategy_return > 0 if strategy_return is not None else None
-        outperform = excess > 0 if excess is not None else None
-        summaries.append({
-            "model": model, "role": "primary" if model == models[0] else "comparison",
-            "start_date": start, "end_date": end, "starting_capital": config.starting_capital,
-            "allocations": dict(config.allocations),
-            "transaction_cost_rate_per_side": config.transaction_cost_rate,
-            "slippage_rate_per_side": config.slippage_rate,
-            "run_timestamp": config.run_timestamp,
-            "model_versions": tuple(model_rows.model_version.dropna().astype(str).unique()),
-            "snapshot_ids": tuple(model_rows.snapshot_id.dropna().astype(str).unique()),
-            "data_sources": tuple(sorted({f"{snapshot.rows.source}/{snapshot.rows.feed}"
-                                          for snapshot in snapshot_list})),
-            "data_frequency": "1Day",
-            "scored_predictions": score["scored_predictions"],
-            "correct_predictions": score["correct_predictions"],
-            "directional_accuracy": score["directional_accuracy"],
-            "timing_eligible_predictions": int(model_rows.timing_eligible.sum()),
-            "unscored_predictions": int((~model_rows.scoring_eligible).sum()),
-            "completed_trades": len(model_trade_rows), "winning_trades": wins,
-            "losing_trades": losses, "break_even_trades": break_even,
-            "trade_win_rate": wins / len(model_trade_rows) if model_trade_rows else None,
-            "strategy_transaction_costs": total_costs,
-            "benchmark_transaction_costs": benchmark_costs,
-            "total_transaction_costs": total_costs + benchmark_costs,
-            "strategy_ending_value": strategy_ending,
-            "strategy_net_profit_loss": strategy_profit, "strategy_net_return": strategy_return,
-            "benchmark_ending_value": benchmark_ending,
-            "benchmark_net_profit_loss": benchmark_profit, "benchmark_net_return": benchmark_return,
-            "excess_return_percentage_points": excess,
-            "positive_return_condition": positive,
-            "benchmark_outperformance_condition": outperform,
-            "overall_result": bool(positive and outperform) if positive is not None and outperform is not None else None,
-            "complete": complete,
-        })
+            score = _directional_score(group_rows)
+            complete = strategy_complete and benchmark_complete
+            strategy_ending = model_daily[-1]["ending_value"] if model_daily else None
+            benchmark_ending = benchmark_summary["ending_value"] if benchmark_complete else None
+            if not strategy_complete:
+                strategy_ending = None
+            if not benchmark_complete:
+                benchmark_ending = None
+            strategy_profit = strategy_ending - config.starting_capital if strategy_ending is not None else None
+            benchmark_profit = benchmark_ending - config.starting_capital if benchmark_ending is not None else None
+            strategy_return = strategy_profit / config.starting_capital if strategy_profit is not None else None
+            benchmark_return = benchmark_profit / config.starting_capital if benchmark_profit is not None else None
+            excess = (100 * (strategy_return - benchmark_return)
+                      if strategy_return is not None and benchmark_return is not None else None)
+
+            completed_rows = [row for row in model_trades if row["status"] == "completed"]
+            wins = sum(row["net_profit_loss"] > 1e-12 for row in completed_rows)
+            losses = sum(row["net_profit_loss"] < -1e-12 for row in completed_rows)
+            break_even = len(completed_rows) - wins - losses
+            total_costs = sum(
+                float(row[key]) for row in model_trades for key in ("entry_cost", "exit_cost")
+                if pd.notna(row.get(key))
+            )
+            benchmark_costs = benchmark_summary["total_transaction_costs"]
+            positive = strategy_return > 0 if strategy_return is not None else None
+            outperform = excess > 0 if excess is not None else None
+            scored_dates = group_rows.loc[group_rows.scoring_eligible, "target_date"]
+            pending_outcomes, missing_outcomes, unknown_outcomes = _outcome_status_counts(
+                group_rows, schedule, config,
+            )
+            summaries.append({
+                "model": model, "role": "primary" if model == models[0] else "comparison",
+                "source_type": source_type, "run_id": config.run_id,
+                "run_label": config.run_label,
+                "configuration_version": config.configuration_version,
+                "code_revision": config.code_revision,
+                "data_cutoff_at": config.data_cutoff_at,
+                "start_date": start, "end_date": end,
+                "completed_sessions": len(evaluation_days),
+                "scored_start_date": min(scored_dates) if len(scored_dates) else None,
+                "scored_end_date": max(scored_dates) if len(scored_dates) else None,
+                "starting_capital": config.starting_capital,
+                "allocations": dict(config.allocations),
+                "transaction_cost_rate_per_side": config.transaction_cost_rate,
+                "slippage_rate_per_side": config.slippage_rate,
+                "run_timestamp": config.run_timestamp,
+                "model_versions": tuple(group_rows.model_version.dropna().astype(str).unique()),
+                "snapshot_ids": tuple(group_rows.snapshot_id.dropna().astype(str).unique()),
+                "data_sources": tuple(sorted({f"{snapshot.rows.source}/{snapshot.rows.feed}"
+                                              for snapshot in snapshot_list})),
+                "data_frequency": "1Day",
+                "sample_size": len(group_rows),
+                "eligible_predictions": int(group_rows.timing_eligible.sum()),
+                "scored_predictions": score["scored_predictions"],
+                "correct_predictions": score["correct_predictions"],
+                "incorrect_predictions": score["scored_predictions"] - score["correct_predictions"],
+                "directional_accuracy": score["directional_accuracy"],
+                "timing_eligible_predictions": int(group_rows.timing_eligible.sum()),
+                "unscored_predictions": int((~group_rows.scoring_eligible).sum()),
+                "missing_predictions": len(missing_by_group[(model, source_type)]),
+                "pending_outcomes": pending_outcomes,
+                "missing_outcomes": missing_outcomes,
+                "unknown_outcomes": unknown_outcomes,
+                "completed_trades": len(completed_rows), "winning_trades": wins,
+                "losing_trades": losses, "break_even_trades": break_even,
+                "trade_win_rate": wins / len(completed_rows) if completed_rows else None,
+                "strategy_transaction_costs": total_costs,
+                "benchmark_transaction_costs": benchmark_costs,
+                "total_transaction_costs": total_costs + benchmark_costs,
+                "strategy_ending_value": strategy_ending,
+                "strategy_net_profit_loss": strategy_profit, "strategy_net_return": strategy_return,
+                "strategy_gross_return": None,
+                "benchmark_ending_value": benchmark_ending,
+                "benchmark_net_profit_loss": benchmark_profit, "benchmark_net_return": benchmark_return,
+                "excess_return_percentage_points": excess,
+                "maximum_drawdown": None,
+                "positive_return_condition": positive,
+                "benchmark_outperformance_condition": outperform,
+                "overall_result": bool(positive and outperform) if positive is not None and outperform is not None else None,
+                "complete": complete,
+            })
+
+    for exclusion in exclusions:
+        exclusion.update(_run_metadata(config))
 
     result_predictions = prediction_records.reindex(columns=PREDICTION_COLUMNS)
     exclusions_frame = pd.DataFrame(exclusions)
@@ -412,33 +459,27 @@ def _resolve_models(available: Iterable[str], config: ProfitabilityConfig) -> tu
     def resolve(requested: str, role: str) -> str:
         if requested in names:
             return requested
-        aliases = {
-            "logistic": ("optimized_logistic_regression", "logistic_standard", "logistic_regime"),
-            "optimized_logistic_regression": ("logistic", "logistic_standard", "logistic_regime"),
-            "phase3_forest": ("forest_standard", "forest", "forest_regime"),
-            "random_forest": ("phase3_forest", "forest_standard", "forest", "forest_regime"),
-        }
-        for candidate in aliases.get(requested, ()):
-            if candidate in names:
-                return candidate
-        family = "logistic" if role == "primary" else "forest"
-        candidates = sorted(name for name in names if name.startswith(family))
-        if candidates:
-            return candidates[0]
-        raise ValueError(f"Configured {role} model {requested!r} is absent from prediction output.")
+        available_names = ", ".join(sorted(names)) if names else "(none)"
+        raise ValueError(
+            f"Configured {role} model {requested!r} is unavailable. "
+            f"Available models: {available_names}. Configure the exact prediction model identifier."
+        )
 
     primary = resolve(config.primary_model, "primary")
     comparison = resolve(config.comparison_model, "comparison")
     if primary == comparison:
-        raise ValueError("Primary and comparison model resolved to the same prediction output.")
+        raise ValueError("Primary and comparison model identifiers must be distinct.")
     return primary, comparison
 
 
 def _reject_duplicate_predictions(frame: pd.DataFrame) -> None:
-    duplicate = frame.duplicated(["ticker", "target_date", "model"], keep=False)
+    duplicate = frame.duplicated(["ticker", "target_date", "model", "source_type"], keep=False)
     if duplicate.any():
-        row = frame.loc[duplicate, ["ticker", "target_date", "model"]].iloc[0]
-        raise ValueError(f"Duplicate prediction for {row.ticker} {row.target_date} {row.model}.")
+        row = frame.loc[duplicate, ["ticker", "target_date", "model", "source_type"]].iloc[0]
+        raise ValueError(
+            f"Duplicate prediction for {row.ticker} {row.target_date} {row.model} "
+            f"from {row.source_type}."
+        )
 
 
 def _prepare_predictions(frame: pd.DataFrame, schedule: pd.DataFrame, prices: _PriceBook,
@@ -504,6 +545,7 @@ def _prepare_predictions(frame: pd.DataFrame, schedule: pd.DataFrame, prices: _P
 
         record.update({
             "threshold": threshold, "low_confidence": low_confidence, "correct": correct,
+            **_run_metadata(config),
             "scoring_eligible": scoring_eligible, "timing_eligible": time_eligible,
             "trading_eligible": trade_eligible,
             "target_open": float(bar.open) if bar is not None else pd.NA,
@@ -580,23 +622,57 @@ def _threshold_for(row: pd.Series, config: ProfitabilityConfig) -> float | Any:
     return value
 
 
-def _missing_prediction_exclusions(records: pd.DataFrame, models: tuple[str, str],
-                                    days: tuple[date, ...],
+def _missing_prediction_exclusions(records: pd.DataFrame, models: tuple[str, ...],
+                                    source_type: str, days: tuple[date, ...],
                                     allocations: Mapping[str, float]) -> list[dict[str, Any]]:
-    present = {(str(row.ticker), row.target_date, str(row.model))
+    present = {(str(row.ticker), row.target_date, str(row.model), str(row.source_type))
                for _, row in records.iterrows()}
     missing = []
     for ticker in allocations:
         for target in days:
             for model in models:
-                if (ticker, target, model) not in present:
-                    missing.append(_exclusion(ticker, target, model, "prediction_missing", pd.NA))
+                if (ticker, target, model, source_type) not in present:
+                    missing.append(_exclusion(ticker, target, model, "prediction_missing", source_type))
     return missing
 
 
 def _exclusion(ticker: str, target: date, model: str, reason: str, source: Any) -> dict[str, Any]:
     return {"ticker": ticker, "target_date": target, "model": model,
             "source_type": source, "reason": reason}
+
+
+def _run_metadata(config: ProfitabilityConfig) -> dict[str, Any]:
+    """Return run identifiers shared by all records in a result."""
+    return {
+        "run_id": config.run_id,
+        "run_label": config.run_label,
+        "configuration_version": config.configuration_version,
+        "code_revision": config.code_revision,
+        "run_timestamp": config.run_timestamp,
+        "data_cutoff_at": config.data_cutoff_at,
+    }
+
+
+def _outcome_status_counts(rows: pd.DataFrame, schedule: pd.DataFrame,
+                           config: ProfitabilityConfig) -> tuple[int | None, int | None, int]:
+    """Separate pending from missing labels when an as-of timestamp is known."""
+    unknown = rows.loc[rows.actual_up.isna()]
+    if unknown.empty:
+        return 0, 0, 0
+    cutoff = config.data_cutoff_at or config.run_timestamp
+    if cutoff is None:
+        return None, None, len(unknown)
+    cutoff_utc = utc_time(cutoff)
+    pending = missing = 0
+    for target in unknown.target_date:
+        if target not in schedule.index:
+            return None, None, len(unknown)
+        available_at = schedule.loc[target, "available_at"].to_pydatetime()
+        if cutoff_utc < available_at:
+            pending += 1
+        else:
+            missing += 1
+    return pending, missing, len(unknown)
 
 
 def _directional_score(rows: pd.DataFrame) -> dict[str, Any]:
@@ -613,7 +689,9 @@ def _directional_score(rows: pd.DataFrame) -> dict[str, Any]:
 def _confidence_breakdown(rows: pd.DataFrame) -> pd.DataFrame:
     """Summarize scored results for low, ordinary, and unknown confidence."""
     breakdown: list[dict[str, Any]] = []
-    for (ticker, model), group in rows.groupby(["ticker", "model"], sort=False):
+    for (ticker, model, source_type), group in rows.groupby(
+        ["ticker", "model", "source_type"], sort=False,
+    ):
         categories = (
             ("low", group.low_confidence.eq(True)),
             ("not_low", group.low_confidence.eq(False)),
@@ -625,19 +703,20 @@ def _confidence_breakdown(rows: pd.DataFrame) -> pd.DataFrame:
             count = len(scored)
             correct = int(scored.correct.eq(True).sum())
             breakdown.append({
-                "ticker": ticker, "model": model, "confidence_group": label,
+                "ticker": ticker, "model": model, "source_type": source_type,
+                "confidence_group": label,
                 "prediction_count": len(selected), "scored_predictions": count,
                 "correct_predictions": correct,
                 "directional_accuracy": correct / count if count else None,
             })
     return pd.DataFrame(breakdown, columns=(
-        "ticker", "model", "confidence_group", "prediction_count",
+        "ticker", "model", "source_type", "confidence_group", "prediction_count",
         "scored_predictions", "correct_predictions", "directional_accuracy",
     ))
 
 
 def _simulate_strategy(rows: pd.DataFrame, prices: _PriceBook, schedule: pd.DataFrame,
-                       config: ProfitabilityConfig, model: str
+                       config: ProfitabilityConfig, model: str, source_type: str
                        ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool, list[str]]:
     """Simulate one model's independent cash accounts and intraday trades."""
     trades: list[dict[str, Any]] = []
@@ -646,6 +725,7 @@ def _simulate_strategy(rows: pd.DataFrame, prices: _PriceBook, schedule: pd.Data
     complete = True
     signals = {(str(row.ticker), row.target_date): row for _, row in rows.iterrows()}
     cash = dict(config.allocations)
+    unresolved_tickers: set[str] = set()
     start_value = config.starting_capital
     value_known = True
 
@@ -656,6 +736,8 @@ def _simulate_strategy(rows: pd.DataFrame, prices: _PriceBook, schedule: pd.Data
             signal = signals.get((ticker, day))
             if signal is None or not bool(signal.timing_eligible) or not bool(signal.predicted_up):
                 continue
+            if ticker in unresolved_tickers:
+                continue
             bar_key = (ticker, day)
             bar = prices.bars.get(bar_key)
             invalid = prices.invalid.get(bar_key)
@@ -664,6 +746,39 @@ def _simulate_strategy(rows: pd.DataFrame, prices: _PriceBook, schedule: pd.Data
                 if raw_bar is not None and not _has_usable_open(raw_bar):
                     # No shares could have been purchased. Per the approved
                     # missing-entry policy, leave this stock allocation in cash.
+                    continue
+                if raw_bar is not None and _has_usable_open(raw_bar):
+                    # The entry could execute, but the close cannot resolve the
+                    # position because the bar failed validation. Lock this
+                    # subaccount so later calls cannot reuse its stale
+                    # pre-entry cash balance.
+                    before = cash[ticker]
+                    rate = config.cost_rate_per_side
+                    shares = before / (float(raw_bar.open) * (1 + rate))
+                    entry_gross = shares * float(raw_bar.open)
+                    entry_cost = entry_gross * rate
+                    daily_costs += entry_cost
+                    unresolved_tickers.add(ticker)
+                    complete = False
+                    reasons.append(f"{ticker} {day}: required_exit_price_missing_or_invalid")
+                    value_known = False
+                    trades.append({
+                        "ticker": ticker, "origin_date": signal.origin_date,
+                        "target_date": day, "model": model, "source_type": source_type,
+                        "predicted_up": True, "probability_up": signal.probability_up,
+                        "threshold": signal.threshold, "low_confidence": signal.low_confidence,
+                        "actual_up": signal.actual_up, "correct": signal.correct,
+                        "run_id": config.run_id, "run_label": config.run_label,
+                        "configuration_version": config.configuration_version,
+                        "code_revision": config.code_revision,
+                        "run_timestamp": config.run_timestamp,
+                        "data_cutoff_at": config.data_cutoff_at,
+                        "open": float(raw_bar.open), "close": pd.NA, "shares": shares,
+                        "entry_gross": entry_gross, "entry_cost": entry_cost,
+                        "exit_gross": pd.NA, "exit_cost": pd.NA,
+                        "cash_before": before, "cash_after": pd.NA,
+                        "net_profit_loss": pd.NA, "status": "incomplete_exit",
+                    })
                     continue
                 complete = False
                 reasons.append(f"{ticker} {day}: {invalid}")
@@ -674,19 +789,6 @@ def _simulate_strategy(rows: pd.DataFrame, prices: _PriceBook, schedule: pd.Data
                 continue
             if not isfinite(float(bar.open)) or bar.open <= 0:
                 continue
-            if not isfinite(float(bar.close)) or bar.close <= 0:
-                complete = False
-                reasons.append(f"{ticker} {day}: required_exit_price_missing_or_invalid")
-                value_known = False
-                trades.append({
-                    "ticker": ticker, "target_date": day, "model": model,
-                    "predicted_up": True, "open": float(bar.open), "close": pd.NA,
-                    "shares": pd.NA, "entry_cost": pd.NA, "exit_cost": pd.NA,
-                    "cash_before": cash[ticker], "cash_after": pd.NA,
-                    "net_profit_loss": pd.NA, "status": "incomplete_exit",
-                })
-                continue
-
             before = cash[ticker]
             rate = config.cost_rate_per_side
             shares = before / (float(bar.open) * (1 + rate))
@@ -704,6 +806,10 @@ def _simulate_strategy(rows: pd.DataFrame, prices: _PriceBook, schedule: pd.Data
                 "predicted_up": True, "probability_up": signal.probability_up,
                 "threshold": signal.threshold, "low_confidence": signal.low_confidence,
                 "actual_up": signal.actual_up, "correct": signal.correct,
+                "run_id": config.run_id, "run_label": config.run_label,
+                "configuration_version": config.configuration_version,
+                "code_revision": config.code_revision,
+                "run_timestamp": config.run_timestamp, "data_cutoff_at": config.data_cutoff_at,
                 "open": float(bar.open), "close": float(bar.close), "shares": shares,
                 "entry_gross": entry_gross, "entry_cost": entry_cost,
                 "exit_gross": exit_gross, "exit_cost": exit_cost,
@@ -714,11 +820,16 @@ def _simulate_strategy(rows: pd.DataFrame, prices: _PriceBook, schedule: pd.Data
         ending = sum(cash.values()) if value_known else None
         daily_return = ending / beginning - 1 if ending is not None and beginning else None
         daily.append({
-            "date": day, "model": model, "beginning_value": beginning,
+            "date": day, "model": model, "source_type": source_type,
+            **_run_metadata(config), "beginning_value": beginning,
             "ending_value": ending, "daily_return": daily_return, "complete": value_known,
             "transaction_costs": daily_costs,
-            **{f"{ticker}_cash": balance for ticker, balance in cash.items()},
-            **{f"{ticker}_value": balance for ticker, balance in cash.items()},
+            **{f"{ticker}_cash": (pd.NA if ticker in unresolved_tickers else balance)
+               for ticker, balance in cash.items()},
+            **{f"{ticker}_value": (pd.NA if ticker in unresolved_tickers else balance)
+               for ticker, balance in cash.items()},
+            **{f"{ticker}_unresolved": ticker in unresolved_tickers
+               for ticker in config.allocations},
         })
         if ending is not None:
             start_value = ending
@@ -727,7 +838,7 @@ def _simulate_strategy(rows: pd.DataFrame, prices: _PriceBook, schedule: pd.Data
 
 
 def _simulate_benchmark(prices: _PriceBook, schedule: pd.DataFrame,
-                        config: ProfitabilityConfig, model: str
+                        config: ProfitabilityConfig, model: str, source_type: str
                         ) -> tuple[list[dict[str, Any]], dict[str, Any], bool, list[str]]:
     """Buy each stock once, adjust shares on splits, and liquidate at the end."""
     days = tuple(schedule.index)
@@ -802,7 +913,8 @@ def _simulate_benchmark(prices: _PriceBook, schedule: pd.DataFrame,
             ending_value = market_value if valuation_complete else None
         daily_return = ending_value / prior_value - 1 if ending_value is not None and prior_value else None
         rows.append({
-            "date": day, "model": model, "beginning_value": prior_value,
+            "date": day, "model": model, "source_type": source_type,
+            **_run_metadata(config), "beginning_value": prior_value,
             "ending_value": ending_value, "daily_return": daily_return,
             "complete": valuation_complete,
             "transaction_costs": day_costs,
@@ -816,7 +928,8 @@ def _simulate_benchmark(prices: _PriceBook, schedule: pd.DataFrame,
         ending_value = None
     profit = ending_value - config.starting_capital if ending_value is not None else None
     performance = {
-        "model": model, "start_date": first, "end_date": final,
+        "model": model, "source_type": source_type, **_run_metadata(config),
+        "start_date": first, "end_date": final,
         "starting_capital": config.starting_capital, "ending_value": ending_value,
         "net_profit_loss": profit,
         "net_return": profit / config.starting_capital if profit is not None else None,

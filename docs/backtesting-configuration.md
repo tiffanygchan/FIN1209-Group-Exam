@@ -26,6 +26,7 @@ At each date, total portfolio value is the sum of the five stock allocations' ca
 
 - Use the existing `predicted_up` value for each model. Do not change prediction thresholds, model parameters, or calls inside the profitability calculation.
 - Use Optimized Logistic Regression as the proposed primary model and Random Forest as the comparison model. Keep their prediction results separate in outputs.
+- Identify each configured model by its exact model identifier. If that exact identifier is unavailable, stop with an error listing the requested and available identifiers; do not substitute an alias or another model.
 - Include low-confidence predictions in accuracy and trading eligibility checks; do not filter them out. Report their counts and results separately.
 - For dry-run reporting, a prediction is low confidence when its probability is within **five percentage points, inclusive**, of that model's applicable decision threshold:
 
@@ -39,6 +40,7 @@ At each date, total portfolio value is the sum of the five stock allocations' ca
 - **Not Up:** remain in cash for that session.
 - Use a signal for a trade only if it was eligible strictly before the target session opens.
 - Label each record as a live issued forecast or a historical reconstruction. Keep those sources separate in reporting; never backdate a forecast or describe a reconstruction as a live issuance.
+- Calculate each model and source type as an independent strategy, benchmark, ledger, and summary group. For example, live forecasts and historical reconstructions must not share portfolio balances or be counted together. A synthetic dry run keeps its own synthetic run label in addition to its `historical_reconstruction` source type.
 
 ### Transaction costs
 
@@ -109,7 +111,7 @@ These interpretations make the approved assumptions usable in a repeatable dry r
 
 1. **Timing evidence:** For a live forecast, require its recorded issuance timestamp to be strictly earlier than the target open. For a historical reconstruction, require that its simulated origin, inputs, fit, selection, and information cutoff precede the target open under the exchange calendar and data-availability rules. Mark it as reconstruction in every output. Do not treat a target bar's publication time as the forecast's issuance time.
 2. **Missing entry price:** Keep the allocation in cash, make no trade, and record an exclusion with the prediction and reason. A prediction with a known actual direction may still count in directional accuracy if its timing meets the scoring policy.
-3. **Missing required exit or valuation price:** Mark the affected result incomplete. Do not invent a value, silently drop the holding, or publish a complete return for an unresolved position.
+3. **Missing required exit or valuation price:** Mark the affected result incomplete. If a trade entry was possible but its exit is unresolved, record the unresolved position and lock that ticker's subaccount against later trades; do not reuse its stale cash balance. Other tickers remain independent. Do not invent a value, silently drop the holding, or publish a complete return for an unresolved position. A missing entry remains cash and does not, by itself, invalidate the strategy portfolio.
 4. **Duplicates and matching:** Match predictions to prices by `(ticker, target_date)`. Reject duplicate primary-model predictions or duplicate price bars for the same ticker and date rather than choosing one arbitrarily.
 5. **Trade counts:** Count only completed buy-and-sell pairs as completed trades. Report break-even trades separately. An excluded prediction is not a trade.
 6. **Low confidence:** Compare the existing probability with its recorded applicable model threshold using the inclusive formula above. If either value is unavailable, report the classification as unavailable, while retaining the prediction itself.
@@ -144,9 +146,9 @@ Report at minimum:
 
 ### Compatibility with Rico's scorecard
 
-Populate the fields in `origin/results-scorecard-draft:RESULTS.md` from run outputs: tested dates, source/instruments/frequency, strategy version/commit, run date/environment, starting capital, position sizing, costs, benchmark, output reference, ending value, net profit/loss, strategy return, benchmark return, excess return, trades, wins/losses, win rate, and total costs. Keep units consistent and link or preserve the supporting output.
+Populate the fields in `origin/results-scorecard-draft:RESULTS.md` from run outputs: tested dates, explicit prediction source, instruments/frequency, strategy version/commit, run date/environment, starting capital, position sizing, costs, benchmark, output reference, ending value, net profit/loss, strategy return, benchmark return, excess return, eligible/scored/correct/incorrect prediction counts, pending/missing outcome counts where known, trades, wins/losses, win rate, and total costs. Keep units consistent and link or preserve the supporting output. `sample_size` is the number of supplied prediction rows; `eligible_predictions` is the number eligible by forecast timing; `scored_predictions` is the number with a known outcome that pass scoring eligibility. Scored first/last dates and completed exchange sessions are reported separately. The implementation's reproducibility manifest records run/configuration IDs, evaluation dates, snapshot reference, code revision, source-file SHA-256, and SHA-256 checksums for generated CSVs. Recalculate an output checksum with PowerShell `Get-FileHash -Algorithm SHA256 <path>` or Python's standard-library `hashlib.sha256`.
 
-Rico's draft also lists **profit factor, maximum drawdown, and Sharpe ratio**. The approved calculation plan and required outputs do not define those measures or all their calculation conventions. Report them as `N/A` with an explanation unless their definitions and required inputs are separately agreed; do not estimate or invent them.
+Rico's draft also lists **profit factor, gross strategy return, maximum drawdown, and Sharpe ratio**. The approved calculation plan and required outputs do not define those measures or all their calculation conventions. In particular, gross return needs an agreed treatment of transaction costs, and maximum drawdown needs an agreed valuation frequency and missing-value policy. Leave gross return and maximum drawdown unpopulated until Tiffany confirms conventions. Report profit factor and Sharpe ratio as `N/A` with an explanation unless their definitions and required inputs are separately agreed; do not estimate or invent them.
 
 ## 5. Data provenance and evaluation governance
 

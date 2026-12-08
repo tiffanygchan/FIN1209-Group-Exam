@@ -326,6 +326,154 @@ def test_missing_or_invalid_close_flags_returns_incomplete_instead_of_inventing_
     assert result.incomplete_reasons
 
 
+def test_unresolved_exit_locks_affected_ticker_but_not_other_allocations():
+    predictions = _predictions(
+        [DAY_A, DAY_B, DAY_A, DAY_B],
+        tickers=["AAA", "AAA", "BBB", "BBB"],
+        signals=[True, True, True, True],
+        actuals=[True, False, True, True],
+    )
+    bars = [
+        _bar("AAA", DAY_A, 100, float("nan")),
+        _bar("AAA", DAY_B, 100, 110),
+        _bar("BBB", DAY_A, 100, 105),
+        _bar("BBB", DAY_B, 105, 110),
+    ]
+    config = ProfitabilityConfig(
+        starting_capital=2_000, allocations={"AAA": 1_000, "BBB": 1_000},
+        primary_model=PRIMARY, comparison_model=COMPARISON,
+        start_date=DAY_A, end_date=DAY_B,
+    )
+    result = run_profitability(
+        predictions,
+        [_snapshot("AAA", bars[:2]), _snapshot("BBB", bars[2:])],
+        config,
+    )
+
+    primary_trades = result.trade_ledger.loc[result.trade_ledger.model.eq(PRIMARY)]
+    aaa_trades = primary_trades.loc[primary_trades.ticker.eq("AAA")]
+    bbb_trades = primary_trades.loc[primary_trades.ticker.eq("BBB")]
+    primary = _primary(result)
+
+    assert aaa_trades.status.to_list() == ["incomplete_exit"]
+    assert aaa_trades.iloc[0].target_date == DAY_A
+    assert aaa_trades.iloc[0].shares == pytest.approx(1_000 / (100 * 1.001))
+    assert aaa_trades.iloc[0].entry_cost == pytest.approx(aaa_trades.iloc[0].entry_gross * 0.001)
+    assert bbb_trades.target_date.to_list() == [DAY_A, DAY_B]
+    assert bbb_trades.status.eq("completed").all()
+    assert primary.strategy_ending_value is None
+    assert primary.strategy_net_return is None
+    assert not bool(primary.complete)
+    daily = result.daily_portfolio.loc[
+        result.daily_portfolio.model.eq(PRIMARY) & result.daily_portfolio.date.eq(DAY_B)
+    ].iloc[0]
+    assert pd.isna(daily.AAA_cash)
+    assert daily.BBB_cash == pytest.approx(bbb_trades.iloc[-1].cash_after)
+
+
+def test_invalid_exit_bar_after_valid_entry_also_locks_ticker_allocation():
+    predictions = _predictions([DAY_A, DAY_B], signals=[True, True])
+    invalid_exit = Bar("XYZ", DAY_A, 100, 106, 99, 200, 100)
+    next_session = _bar("XYZ", DAY_B, 100, 110)
+    result = _run(predictions, [invalid_exit, next_session],
+                  config=_config("XYZ", 1_001, start=DAY_A, end=DAY_B))
+    primary_trades = result.trade_ledger.loc[result.trade_ledger.model.eq(PRIMARY)]
+    primary = _primary(result)
+
+    assert primary_trades.status.to_list() == ["incomplete_exit"]
+    assert primary_trades.iloc[0].target_date == DAY_A
+    assert primary.strategy_ending_value is None
+    assert not bool(primary.complete)
+
+
+@pytest.mark.parametrize(
+    ("available_models", "missing_role"),
+    [
+        (("logistic_regime", COMPARISON), "primary"),
+        ((PRIMARY, "forest_standard"), "comparison"),
+    ],
+    ids=("missing-primary-does-not-select-another-logistic", "missing-comparison-does-not-select-forest-variant"),
+)
+def test_unavailable_configured_model_fails_instead_of_substituting(
+    available_models, missing_role,
+):
+    predictions = _predictions([DAY_A], models=available_models)
+    config = ProfitabilityConfig(
+        starting_capital=1_001, allocations={"XYZ": 1_001},
+        primary_model=PRIMARY, comparison_model=COMPARISON,
+        start_date=DAY_A, end_date=DAY_A,
+    )
+
+    requested = PRIMARY if missing_role == "primary" else COMPARISON
+    available = ", ".join(sorted(available_models))
+    with pytest.raises(ValueError, match=f"{missing_role}.*{requested}.*{available}"):
+        _run(predictions, [_bar("XYZ", DAY_A, 100, 105)], config=config)
+
+
+def test_exact_configured_model_identifiers_are_used():
+    primary_model = "logistic-v7"
+    comparison_model = "forest-v3"
+    predictions = _predictions([DAY_A], models=(primary_model, comparison_model))
+    config = ProfitabilityConfig(
+        starting_capital=1_001, allocations={"XYZ": 1_001},
+        primary_model=primary_model, comparison_model=comparison_model,
+        start_date=DAY_A, end_date=DAY_A,
+    )
+
+    result = _run(predictions, [_bar("XYZ", DAY_A, 100, 105)], config=config)
+
+    assert set(result.summary.model) == {primary_model, comparison_model}
+    assert set(result.summary.role) == {"primary", "comparison"}
+
+
+def test_mixed_sources_are_separate_even_for_the_same_ticker_and_session():
+    historical = _predictions([DAY_A], source="historical_reconstruction")
+    opening = sessions(DAY_A, DAY_A).loc[DAY_A, "opens_at"].to_pydatetime()
+    live = _predictions(
+        [DAY_A], source="live_forecast", issued_at=opening - timedelta(minutes=1),
+    )
+    predictions = pd.concat([historical, live], ignore_index=True)
+    config = _config("XYZ", 1_001, run_label="SYNTHETIC DRY RUN — TEST FIXTURE")
+
+    result = _run(predictions, [_bar("XYZ", DAY_A, 100, 105)], config=config)
+
+    assert set(result.summary.source_type) == {"historical_reconstruction", "live_forecast"}
+    assert len(result.summary) == 4
+    assert result.summary.scored_predictions.to_list() == [1, 1, 1, 1]
+    assert result.summary.run_label.eq("SYNTHETIC DRY RUN — TEST FIXTURE").all()
+    assert set(result.daily_portfolio.source_type) == {"historical_reconstruction", "live_forecast"}
+    assert set(result.benchmark_daily.source_type) == {"historical_reconstruction", "live_forecast"}
+    assert set(result.benchmark_performance.source_type) == {
+        "historical_reconstruction", "live_forecast",
+    }
+    assert result.prediction_records.run_label.eq("SYNTHETIC DRY RUN — TEST FIXTURE").all()
+    assert result.trade_ledger.run_label.eq("SYNTHETIC DRY RUN — TEST FIXTURE").all()
+    primary_trades = result.trade_ledger.loc[result.trade_ledger.model.eq(PRIMARY)]
+    assert set(primary_trades.source_type) == {"historical_reconstruction", "live_forecast"}
+    assert primary_trades.cash_before.to_list() == pytest.approx([1_001, 1_001])
+
+
+def test_scorecard_counts_scored_dates_and_unavailable_outcomes():
+    predictions = _predictions([DAY_A, DAY_B], actuals=[True, None], signals=[True, False])
+    result = _run(
+        predictions,
+        [_bar("XYZ", DAY_A, 100, 105), _bar("XYZ", DAY_B, 105, 105)],
+        config=_config("XYZ", 1_001, start=DAY_A, end=DAY_B),
+    )
+    primary = _primary(result)
+
+    assert primary.sample_size == 2
+    assert primary.eligible_predictions == 2
+    assert primary.scored_predictions == 1
+    assert primary.correct_predictions == 1
+    assert primary.incorrect_predictions == 0
+    assert primary.scored_start_date == DAY_A
+    assert primary.scored_end_date == DAY_A
+    assert primary.unknown_outcomes == 1
+    assert pd.isna(primary.pending_outcomes)
+    assert pd.isna(primary.missing_outcomes)
+
+
 def test_duplicate_primary_predictions_are_rejected():
     predictions = _predictions([DAY_A])
     duplicate = pd.concat([predictions, predictions.loc[predictions.model.eq(PRIMARY)]], ignore_index=True)
