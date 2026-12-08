@@ -110,13 +110,35 @@ AAPL, target session Dec 4, 2026, inputs through Dec 3, 2026. Optimized Logistic
 | Alpaca Basic data pull and integrity checks for the six symbols | Local run, see `docs/data-report.md` |
 | December 5 AAPL result (Up, 57.9%, low confidence, historical reconstruction) | Recorded from the app |
 
-**Pending technical confirmation** (not yet verified, to be settled with Jvnz and Tiffany):
+**Agreed configuration** (confirmed by Tiffany in Teams for backtesting and the dry run; Jvnz implements the simulation):
+
+| Item | Agreed setting |
+|---|---|
+| Starting capital and allocation | $10,000 total, equal $2,000 per stock across the five stocks |
+| Direction | Long-only |
+| Transaction cost | 0.10% per side |
+| Primary model | Optimized Logistic Regression |
+| Comparison model | Random Forest |
+| Signal | Existing Up/Not Up calls, with no additional probability threshold |
+| Low-confidence predictions | Included and reported separately |
+| Execution | Up: buy at the target session's open and sell at its close. Not Up: stay in cash. |
+| Shares and returns | Fractional shares, with returns compounded within each stock's allocation |
+| Splits and dividends | Splits handled consistently. Dividends excluded from both strategies. |
+| Missing data | Documented, and incomplete transactions flagged where the exit price is unavailable |
+| Signal timing | Signals must be available before the target session opens |
+| Dry run | Clearly labeled historical reconstructions, kept separate from the official evaluation |
+| Evaluation window | Last 21 completed U.S. trading sessions before the final run (approved requirement above) |
+| Benchmark and win rule | Equal-weight buy-and-hold over the same window. A win needs a positive net return after costs and a strictly higher net return than buy-and-hold. |
+| Preservation | The original approved dataset (through December 1, 2026) and the existing model configuration are preserved. |
+
+**Still open** (to settle with Jvnz before the official run):
 
 | Item | Status |
 |---|---|
-| Whether the 55% threshold applies to all stocks or varies per stock | Pending. The saved champion manifest has not been checked. |
-| Which low-confidence rule the backtest should follow (threshold +/- 0.05 in the dashboard, or a fixed 0.45 to 0.55 band in `models.py` and `optimization.py`) | Pending team decision |
-| Execution rules, starting capital, allocation and transaction costs | Pending sign-off. No cost or capital settings were found in `backtest.py`. |
+| Exact low-confidence classification rule (dashboard threshold +/- 0.05, or the fixed 0.45 to 0.55 band) | Open. Tiffany asked to coordinate with Jvnz. |
+| Slippage assumptions | Open |
+| Consistent transaction cost treatment for both strategies, including how the buy-and-hold benchmark is charged | Open |
+| Whether the 55% threshold applies to all stocks or varies per stock | Open. The saved champion manifest has not been checked. |
 | 8:15 p.m. ET publication cutoff in `sessions.py` | Not verified by me |
 | Raw price jumps at splits for AMZN and TSLA | Not checked |
 | Validation results for tickers other than AAPL | Not available to me |
