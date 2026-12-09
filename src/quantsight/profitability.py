@@ -138,13 +138,18 @@ def run_profitability(
     predictions: pd.DataFrame,
     snapshots: Mapping[str, MarketSnapshot] | Iterable[MarketSnapshot],
     config: ProfitabilityConfig | None = None,
+    *,
+    model_identifiers: Iterable[str] | None = None,
 ) -> ProfitabilityResult:
     """Score existing predictions and simulate strategy and buy-and-hold.
 
     ``predictions`` may be a ``BacktestEngine`` result (``model`` column) or
     optimization output (``method`` column). ``snapshots`` contains the
     read-only ``MarketSnapshot`` objects that supplied bars and corporate
-    actions. The returned tables retain both model runs and all exclusions.
+    actions. By default the returned tables retain both configured model runs
+    and all exclusions. ``model_identifiers`` lets a caller deliberately run
+    one or more exact configured identifiers independently, which is useful
+    when reporting model/source groups with different date ranges.
 
     Returns are ``None`` in the summary if a required position or benchmark
     value cannot be determined. Partial calculations remain available in the
@@ -165,7 +170,9 @@ def run_profitability(
     schedule = full_schedule.loc[start:end]
     evaluation_days = tuple(schedule.index)
 
-    models = _resolve_models(frame.model.astype(str).unique(), config)
+    models = (_resolve_model_subset(frame.model.astype(str).unique(), model_identifiers)
+              if model_identifiers is not None
+              else _resolve_models(frame.model.astype(str).unique(), config))
     exclusions = [
         _exclusion(str(row.ticker), row.target_date, str(row.model), "ticker_not_in_portfolio",
                    row.source_type)
@@ -470,6 +477,22 @@ def _resolve_models(available: Iterable[str], config: ProfitabilityConfig) -> tu
     if primary == comparison:
         raise ValueError("Primary and comparison model identifiers must be distinct.")
     return primary, comparison
+
+
+def _resolve_model_subset(available: Iterable[str], requested: Iterable[str]) -> tuple[str, ...]:
+    """Resolve exact model IDs for a deliberately isolated model calculation."""
+    names = set(map(str, available))
+    models = tuple(dict.fromkeys(map(str, requested)))
+    if not models:
+        raise ValueError("At least one exact model identifier is required.")
+    missing = [model for model in models if model not in names]
+    if missing:
+        available_names = ", ".join(sorted(names)) if names else "(none)"
+        raise ValueError(
+            f"Configured model identifier(s) unavailable: {', '.join(missing)}. "
+            f"Available models: {available_names}. Configure the exact prediction model identifier."
+        )
+    return models
 
 
 def _reject_duplicate_predictions(frame: pd.DataFrame) -> None:
