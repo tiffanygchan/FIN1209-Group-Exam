@@ -21,23 +21,21 @@ The document distinguishes features calculated by the source code from features 
 
 ## 2. Data Provider and Market Data Configuration
 
-The following provider configuration was documented from the project source code in `src/quantsight/provider.py`. Janelle specifically confirmed the splits endpoint and split types. The remaining provider settings still require confirmation against the source code before being treated as fully verified.
-
+The following provider configuration was documented from the project source code in `src/quantsight/provider.py`. Janelle confirmed the SIP feed, raw-price handling, historical start date, bar and split fields, credential variable names, splits endpoint, and split types. The bars endpoint, timeframe, trading-session handling, and retry rules remain pending source-code confirmation.
 | Item | Configuration | Verification |
 |---|---|---|
-| Data feed | SIP | Pending source-code confirmation |
+| Data feed | SIP | Confirmed by Janelle |
 | Timeframe | 1Day | Pending source-code confirmation |
-| Price adjustment | Raw; splits applied separately | Pending source-code confirmation |
+| Price adjustment | Raw; splits applied separately | Confirmed by Janelle |
 | Bars endpoint | `/v2/stocks/bars` | Pending source-code confirmation |
 | Splits endpoint | `/v1/corporate-actions` | Confirmed by Janelle |
 | Split types | Forward split and reverse split | Confirmed by Janelle |
-| Data lookback | From 2016-01-01 or earlier | Pending source-code confirmation |
+| Data lookback | From 2016-01-01 (`HISTORY_START`) | Confirmed by Janelle |
 | Trading sessions | Only completed sessions requested | Pending source-code confirmation |
-| Bar fields | Symbol, session, open, high, low, close, volume | Pending source-code confirmation |
-| Split fields | ID, symbol, session, processed_on, ratio | Pending source-code confirmation |
+| Bar fields | Symbol, session, open, high, low, close, volume | Confirmed by Janelle |
+| Split fields | ID, symbol, session, processed_on, ratio | Confirmed by Janelle |
 | Retry handling | Up to 3 attempts for HTTP 429, 500, 502, 503, and 504 | Pending source-code confirmation |
-| API credentials | `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` environment variables | Pending source-code confirmation |
-
+| API credentials | `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` environment variables | Confirmed by Janelle |
 **Account check:** Janelle reported that the Alpaca dashboard showed Paper Trading and the Basic (free) subscription on December 5, 2026. No paid plan was used.
 
 **Approved dataset snapshot:** The original approved dataset snapshot runs through December 1, 2026, as documented in the project README.
@@ -341,7 +339,7 @@ The following items remain open until the relevant artifacts or results are chec
 3. Exact final champion specification and training-row count for the reported AAPL run.
 4. Validation results for MSFT, NVDA, AMZN, and TSLA.
 5. The saved evaluation output supporting the reported AAPL result of 109 correct predictions out of 189, so the README result can be independently reproduced.
-6. Provider configuration details in `src/quantsight/provider.py` that Janelle did not specifically confirm, including the bars endpoint, timeframe, feed, price adjustment, lookback, completed-session handling, bar fields, retry behavior, and API credential handling.
+6. Provider configuration details in `src/quantsight/provider.py` that still require confirmation, including the bars endpoint, timeframe, completed-session handling, and retry behavior.
 7. The exact author and publication metadata for the R3 technical-indicator reference should be checked against the linked repository document before final submission.
 
 These items should remain pending until the relevant source code, saved artifacts, or evaluation outputs have been checked. Remaining confirmations should be coordinated with Janelle and JVNZ.
