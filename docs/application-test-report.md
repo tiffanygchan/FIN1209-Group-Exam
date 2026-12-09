@@ -152,7 +152,7 @@ The following results were reported by Tiffany as part of the project's integrat
 - Git working tree was clean.
 - A local Python import issue was resolved using `PYTHONPATH=src`, without modifying source code or retraining the model.
 
-These results are documented in [Issue #13 – Project Integration](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/13).
+These results are documented under [Issue #7 – Application Testing](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/7), with broader integration details tracked in [Issue #13 – Project Integration](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/13).
 
 ## 11. Latest Integration Testing – December 9, 2026
 
@@ -169,7 +169,7 @@ Tiffany reported a subsequent integration test using commit `cdc88f6`.
 
 These are project-owner integration results and were not tests personally executed by me.
 
-Reference: [Issue #13 – Project Integration](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/13).
+QA tracking: [Issue #7 – Application Testing](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/7). Related integration tracking: [Issue #13 – Project Integration](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/13).
 
 ## 12. Docker Regression Testing – December 9, 2026
 
@@ -194,7 +194,7 @@ At the time of this report update, PR #27 remained open and was awaiting review.
 
 Although the project-owner integration and Docker regression results are positive, several verification activities remain pending.
 
-The following items have not yet been independently verified by me on the updated integrated build:
+The following Issue #7 dashboard verification items have not yet been independently verified by me on the updated integrated build:
 
 - Prediction target and input cutoff dates.
 - Custom historical backtest date selection.
@@ -202,7 +202,7 @@ The following items have not yet been independently verified by me on the update
 - CSV download functionality and exported columns.
 - Prediction records for all five supported stocks: AAPL, MSFT, NVDA, AMZN, and TSLA.
 
-The project also has remaining integration and evaluation requirements reported in Issue #13:
+The related Issue #13 also tracks the remaining project integration and official evaluation requirements:
 
 - Updated frozen dataset and five-stock prediction records.
 - Model artifact and configuration verification.
