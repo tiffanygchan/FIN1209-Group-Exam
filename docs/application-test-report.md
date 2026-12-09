@@ -167,6 +167,12 @@ Tiffany reported a subsequent integration test using commit `cdc88f6`.
 - The cached market database SHA-256 checksum remained unchanged.
 - An initial import issue was traced to an outdated locally installed Python package. Testing against the current repository source resolved the issue without changing the source code or cached database.
 
+**Latest follow-up – commit `4225f9a` (after PR #21 integration):**
+
+- Automated test suite: **126 tests passed in 14.55 seconds**.
+- This result supersedes the earlier test execution time while retaining the same total of 126 passing tests.
+
+
 These are project-owner integration results and were not tests personally executed by me.
 
 QA tracking: [Issue #7 – Application Testing](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/7). Related integration tracking: [Issue #13 – Project Integration](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/13).
