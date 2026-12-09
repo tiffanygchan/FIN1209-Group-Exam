@@ -79,11 +79,13 @@ The five data-dependent views could not be fully verified because the required l
 
 The application displayed a warning indicating that no local Alpaca cache was found.
 
-The README explains that the approved `.quantsight/` snapshot should be preserved for the verified demonstration. After inspecting the project directory, the `.quantsight/` folder was not present.
+The README explains that the approved `.quantsight/` snapshot is required for the verified demonstration. After inspecting the project directory, the `.quantsight/` folder was not present in my local Windows environment.
 
-Following coordination with Toni, it was confirmed that the original approved market data snapshot is preserved on Tiffany Chan's laptop. Due to Alpaca SIP market data redistribution restrictions, the snapshot will remain on Tiffany's device for the final demonstration and will not be copied into this repository.
+Following coordination with Toni, it was confirmed that the original approved December 1 market dataset is preserved on Tiffany Chan's laptop. Its integrity was verified during the December 8 project-owner integration testing using its SHA-256 checksum. Due to Alpaca SIP market data redistribution restrictions, this original dataset will remain on Tiffany's device and will not be copied into this repository.
 
-Toni instructed that testing should proceed by documenting the successful local setup, automated test results, and missing cache as a testing limitation. Dataset regeneration was not required.
+This preserved December 1 dataset should be distinguished from the working cached market database used during the December 9 Docker regression testing. The project-owner report confirmed that this working database contained cached market data through December 7, 2026. Its SHA-256 checksum remained unchanged before and after Docker testing, and no market data refresh was performed.
+
+Toni instructed that my local testing should proceed by documenting the successful setup, automated test results, and missing cache as a testing limitation. Dataset regeneration was not required.
 
 No attempt was made to regenerate the dataset or run `setup_alpaca.sh`.
 
@@ -142,6 +144,8 @@ The missing local market data cache prevented complete verification of the dashb
 
 The following results were reported by Tiffany as part of the project's integration testing. These results are separate from my original Windows testing.
 
+**Reference commit:** `0954d28`
+
 **Environment:** macOS
 
 **Results:**
@@ -150,30 +154,31 @@ The following results were reported by Tiffany as part of the project's integrat
 - Predictive Analytics displayed the optimized Logistic Regression model.
 - The original December 1 dataset was verified unchanged using its SHA-256 checksum.
 - Git working tree was clean.
-- A local Python import issue was resolved using `PYTHONPATH=src`, without modifying source code or retraining the model.
+- A local Python import issue was encountered during this testing session and resolved using `PYTHONPATH=src`, without modifying source code or retraining the model.
 
 These results are documented under [Issue #7 – Application Testing](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/7), with broader integration details tracked in [Issue #13 – Project Integration](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/13).
 
 ## 11. Latest Integration Testing – December 9, 2026
 
-Tiffany reported a subsequent integration test using commit `cdc88f6`.
+Tiffany reported subsequent integration testing following the December 8 results.
 
 **Environment:** macOS, Python 3.12
+
+**December 9 reference commit:** `cdc88f6`
 
 **Results:**
 - Automated test suite: 126 tests passed in 16.77 seconds.
 - Git working tree was clean.
 - Local `main` branch was synchronized with `origin/main`.
 - The cached market database SHA-256 checksum remained unchanged.
-- An initial import issue was traced to an outdated locally installed Python package. Testing against the current repository source resolved the issue without changing the source code or cached database.
+- An initial Python import issue was traced to an outdated locally installed Python package. Testing against the current repository source resolved the issue without modifying the source code or cached database.
 
 **Latest follow-up – commit `4225f9a` (after PR #21 integration):**
 
 - Automated test suite: **126 tests passed in 14.55 seconds**.
-- This result supersedes the earlier test execution time while retaining the same total of 126 passing tests.
+- This is the latest reported integration test result and supersedes the earlier December 9 execution time of 16.77 seconds.
 
-
-These are project-owner integration results and were not tests personally executed by me.
+These are project-owner integration results reported by Tiffany and were not tests personally executed by me.
 
 QA tracking: [Issue #7 – Application Testing](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/7). Related integration tracking: [Issue #13 – Project Integration](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/13).
 
@@ -221,8 +226,12 @@ Further verification will be added when the required approved testing environmen
 
 ## 14. Updated Overall Assessment
 
-My original Windows testing confirmed that the development environment could be configured, the application could be launched, and all 64 automated tests passed. However, the missing approved market data cache prevented complete functional verification.
+My original Windows testing confirmed that the development environment could be configured, the application could be launched, and all 64 automated tests passed. However, the absence of the approved local Alpaca cache prevented complete functional verification of the data-dependent dashboard views.
 
-Subsequent project-owner testing reported 93 and then 126 passing automated tests, successful dashboard integration checks, and successful Docker regression testing. These results provide additional evidence of project progress but are distinct from my personally performed tests.
+Subsequent project-owner integration testing reported 93 automated tests passed on December 8, followed by 126 automated tests passed in 16.77 seconds on December 9. The latest follow-up after PR #21 integration, referenced by commit `4225f9a`, reported **126 automated tests passed in 14.55 seconds**.
 
-**Overall Status:** Initial application testing completed with documented limitations. Project-owner integration and Docker regression testing reported as passed. Remaining functional verification and official profitability evaluation are pending.
+The project owner also reported successful dashboard integration checks and Docker regression testing under PR #27. The December 9 Docker testing confirmed that the working cached market database contained data through December 7 and that its checksum remained unchanged during testing.
+
+These integration and Docker results provide additional evidence of project progress but are separate from my personally performed Windows testing.
+
+**Overall Status:** Original Windows application testing completed with documented limitations. Latest project-owner integration testing and Docker regression testing reported as passed. Remaining independent functional verification and official profitability evaluation requirements are still pending.
