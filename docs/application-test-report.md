@@ -137,3 +137,86 @@ The initial application testing activity confirmed that the project can be insta
 The missing local market data cache prevented complete verification of the dashboard's data-dependent functionality. This limitation was communicated to Toni and documented in this report.
 
 **Testing Status:** Initial testing completed with documented limitations.
+
+## 10. Project-Owner Integration Testing – December 8, 2026
+
+The following results were reported by Tiffany as part of the project's integration testing. These results are separate from my original Windows testing.
+
+**Environment:** macOS
+
+**Results:**
+- Automated test suite: 93 tests passed in 20.62 seconds.
+- All six dashboard sections loaded successfully.
+- Predictive Analytics displayed the optimized Logistic Regression model.
+- The original December 1 dataset was verified unchanged using its SHA-256 checksum.
+- Git working tree was clean.
+- A local Python import issue was resolved using `PYTHONPATH=src`, without modifying source code or retraining the model.
+
+These results are documented in [Issue #13 – Project Integration](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/13).
+
+## 11. Latest Integration Testing – December 9, 2026
+
+Tiffany reported a subsequent integration test using commit `cdc88f6`.
+
+**Environment:** macOS, Python 3.12
+
+**Results:**
+- Automated test suite: 126 tests passed in 16.77 seconds.
+- Git working tree was clean.
+- Local `main` branch was synchronized with `origin/main`.
+- The cached market database SHA-256 checksum remained unchanged.
+- An initial import issue was traced to an outdated locally installed Python package. Testing against the current repository source resolved the issue without changing the source code or cached database.
+
+These are project-owner integration results and were not tests personally executed by me.
+
+Reference: [Issue #13 – Project Integration](https://github.com/tiffanygchan/FIN1209-Group-Exam/issues/13).
+
+## 12. Docker Regression Testing – December 9, 2026
+
+Tiffany also reported successful Docker regression testing associated with [PR #27 – Fix read-only SQLite cache access in Docker](https://github.com/tiffanygchan/FIN1209-Group-Exam/pull/27).
+
+**Environment:** macOS, Docker
+
+**Results:**
+- Docker image built successfully.
+- Container started successfully and remained healthy.
+- All six dashboard sections passed manual navigation checks.
+- Cached market data loaded successfully through December 7, 2026.
+- SHA-256 database checksums before and after testing matched.
+- No SQLite WAL or SHM files were observed.
+- No market data refresh was performed.
+
+**Result:** Docker regression testing passed according to the project-owner report.
+
+At the time of this report update, PR #27 remained open and was awaiting review. Passing regression tests do not mean that the pull request has been merged.
+
+## 13. Remaining Functional Verification and Limitations
+
+Although the project-owner integration and Docker regression results are positive, several verification activities remain pending.
+
+The following items have not yet been independently verified by me on the updated integrated build:
+
+- Prediction target and input cutoff dates.
+- Custom historical backtest date selection.
+- Invalid date range handling.
+- CSV download functionality and exported columns.
+- Prediction records for all five supported stocks: AAPL, MSFT, NVDA, AMZN, and TSLA.
+
+The project also has remaining integration and evaluation requirements reported in Issue #13:
+
+- Updated frozen dataset and five-stock prediction records.
+- Model artifact and configuration verification.
+- Actual-data validation.
+- Authorized official profitability evaluation.
+
+My original Windows testing limitations remain applicable: I did not have access to the approved local Alpaca cache, and I did not regenerate or copy the dataset.
+
+Further verification will be added when the required approved testing environment and instructions are available from the project team.
+
+## 14. Updated Overall Assessment
+
+My original Windows testing confirmed that the development environment could be configured, the application could be launched, and all 64 automated tests passed. However, the missing approved market data cache prevented complete functional verification.
+
+Subsequent project-owner testing reported 93 and then 126 passing automated tests, successful dashboard integration checks, and successful Docker regression testing. These results provide additional evidence of project progress but are distinct from my personally performed tests.
+
+**Overall Status:** Initial application testing completed with documented limitations. Project-owner integration and Docker regression testing reported as passed. Remaining functional verification and official profitability evaluation are pending.
