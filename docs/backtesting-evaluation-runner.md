@@ -1,260 +1,264 @@
 # Profitability evaluation runner
 
-This document describes the command-line runner for Issue #4. The runner is a
-wrapper around `quantsight.profitability.run_profitability`: it validates the
-supplied prediction and market-cache files, then calls the tested calculator.
-It does not train models, create predictions, change model thresholds, refresh
-market data, or write to the market cache.
+This guide covers validation and eventual use of `scripts/backtesting_evaluation.py`.
+The runner reads existing prediction records and an existing SQLite market cache,
+validates them, and calls the tested `quantsight.profitability` module. It does
+not train models, create or change predictions, refresh data, or write to the
+cache.
 
-**An official evaluation has not been run.** The actual approved input paths,
-exact model IDs and versions, frozen evaluation dates, thresholds, snapshot
-references, and final authorization must be supplied and confirmed by the team.
-The templates below contain placeholders and cannot be copied as-is.
+**No official evaluation has been run.** Actual-data compatibility remains
+unverified until Tiffany and Janelle provide the approved files and the team
+confirms that their schemas and provenance match this interface. The command
+templates below contain placeholders and are not executable as written.
 
-## Coverage proposal from Rico — pending Tiffany's confirmation
+## Confirmed rules
 
-Coverage is reported separately for each exact model ID and prediction source.
-The proposed formula is:
+- Official historical period: the last 21 completed XNYS sessions before the
+  documented, timezone-aware `final_run_reference_at`. Session completion uses
+  the New York 8:15 p.m. publication cutoff. The end date is derived at run
+  preparation time; December 1 is not hard-coded as the evaluation end.
+- Five-stock portfolio: USD 10,000 total and USD 2,000 initially allocated to
+  each of AAPL, MSFT, NVDA, AMZN, and TSLA. SPY is market context only.
+- Long-only, fractional shares, and independent compounding within each stock
+  allocation. Buy at the target open and sell at the target close on an eligible
+  `predicted_up=True`; remain in cash for `False`.
+- Transaction costs are 0.10% of value on each purchase and sale for both the
+  strategy and benchmark. Additional slippage is 0%.
+- Gross strategy return is produced by a second simulation with the same calls,
+  prices, timing, dates, allocation and compounding rules but zero transaction
+  costs. Gross return is not calculated by adding fees back to net return.
+- The equal-weight buy-and-hold benchmark uses the same source-specific period,
+  starting capital, stock allocations, and costs. It buys at the first session
+  open and liquidates at the final session close.
+- Coverage is `scored predictions / expected predictions * 100`, reported
+  separately per exact model and prediction source. The complete historical
+  five-stock, 21-session window has 105 expected slots per model. Live forecasts
+  use their own separately approved configured period. The denominator comes
+  from configured tickers and calendar sessions, never from observed rows.
+- Eligible low-confidence predictions remain included. The rule is inclusive:
+  `abs(probability_up - ticker/model threshold) <= 0.05`. Missing threshold
+  values are unavailable; the runner does not invent them. Existing calls and
+  model thresholds are never changed.
+- The original December 1 dataset/model configuration must remain unchanged.
+  Official execution requires a separately frozen updated snapshot and its
+  reference, checksum, and snapshot IDs. Janelle's December 3 verification
+  snapshot is a separate artifact and is not the official updated snapshot.
+
+### Dashboard confidence boundary discrepancy
+
+The profitability implementation follows the confirmed inclusive boundary.
+The existing dashboard currently marks low confidence with
+`abs(probability - threshold) < 0.05`, which excludes a value exactly 0.05 away.
+That is a boundary discrepancy only; this runner preserves the saved prediction
+call and does not modify dashboard behavior or model thresholds. Tiffany's
+inclusive definition governs the profitability report. The dashboard owner
+should align its display separately if the team wants both views to match.
+
+## Coverage and prediction counts
+
+For each model/source group:
 
 ```text
-expected predictions = configured stock count × configured source session count
-coverage (%) = scored predictions / expected predictions × 100
+expected = configured ticker count * configured XNYS session count
+coverage (%) = scored / expected * 100
 ```
 
-The expected count is taken from the configured source-specific date range and
-the U.S. exchange calendar. It is not inferred from the number of rows found.
-For example, five stocks and 21 configured sessions would produce 105 expected
-predictions for that model/source group; **105 is an example, not a hard-coded
-denominator**. Historical reconstructions and live forecasts may have different
-configured periods and therefore different denominators.
-
-Counts have these definitions:
-
-| Field | Definition |
+| Count | Meaning |
 |---|---|
-| Expected | Configured stock tickers multiplied by configured exchange sessions for this source. |
-| Supplied | Unique input rows for the exact model/source and configured ticker/session grid. Duplicate keys fail validation; they cannot increase this count. |
-| Eligible | Supplied rows that pass the existing source-specific timing rules. |
-| Scored | Eligible rows with a known `actual_up` outcome. Eligible low-confidence rows are included when the outcome is known. |
-| Missing | Expected ticker/session rows with no supplied record. |
-| Excluded | Supplied unique rows that fail timing eligibility. Such rows are also reported in the prediction ledger/exclusions with a reason. |
-| Unscored | Eligible rows whose outcome is unavailable. |
+| Expected | Full configured ticker/session grid for that source. |
+| Supplied | Unique prediction rows found inside the grid. Duplicate ticker/date/model/source keys block validation. |
+| Eligible | Supplied rows that pass the existing source-specific timing checks. |
+| Scored | Eligible rows with a known outcome. Eligible low-confidence rows count. |
+| Missing | Expected grid slots with no supplied row. |
+| Excluded | Supplied rows that fail timing eligibility. |
+| Unscored | Eligible rows without a known outcome. |
 
-Coverage and directional accuracy are distinct. Coverage uses **scored / expected**.
-Directional accuracy uses **correct / scored** and is unavailable when there are
-no scored records. The existing profitability summary expresses accuracy as a
-fraction from 0 to 1; coverage is expressed as a percentage from 0 to 100.
-Timing-ineligible records remain in the expected denominator and supplied
-count, but not in eligible or scored counts. They increment the excluded count
-and retain their timing reason. Missing expected records also remain in the
-denominator, increment the missing count, and appear in the exclusions. Thus
-neither an ineligible nor a missing prediction can increase coverage.
+Missing, excluded, and unscored slots remain reflected in the denominator;
+coverage and directional accuracy are separate. Directional accuracy is
+`correct / scored`, and is unavailable when `scored` is zero. For the complete
+historical period, expected is 5 * 21 = 105 per model. The configured session
+period for live forecasts must be supplied and approved separately.
 
-### Validation errors, warnings, and exclusions
+## What blocks a run, warns, or excludes a row
 
-- **Blocking validation errors** mean the runner cannot safely calculate from
-  the supplied inputs. Examples include missing required columns/tables,
-  duplicate prediction keys, an unknown source, unavailable exact model IDs,
-  out-of-period records, inconsistent cache or prediction snapshot IDs, a
-  cache checksum mismatch, or an invalid configured session count. The
-  validation-only command exits with code 2, and evaluation does not proceed.
-- **Warnings** describe issues that can be reported without changing the
-  supplied predictions. Missing expected prediction rows, timing-ineligible
-  records, and missing or invalid market bars are reported here. Warnings do
-  not by themselves block execution. Missing prices can still make the
-  affected portfolio or benchmark result incomplete.
-- **Record-level exclusions** are written to the prediction/exclusion records
-  with a reason. Timing-ineligible predictions are excluded from scoring and
-  trading; missing prediction slots have no supplied row and are recorded as
-  missing. A missing entry for an otherwise eligible Up call follows the
-  documented cash-retention rule. Required unresolved exits or valuations
-  leave affected return results incomplete.
+- **Blocking validation errors:** missing/unreadable/malformed cache or CSV,
+  incompatible cache schema, checksum/snapshot mismatch, missing required
+  fields, duplicate keys, unavailable exact model IDs, wrong model versions,
+  unsupported source, invalid evaluation dates, unverifiable/mismatched actual
+  outcomes, or historical accuracy reference mismatch. Validation-only returns
+  structured JSON and exit code 2. A failed validation prevents output creation.
+- **Warnings:** missing prediction slots, timing-ineligible rows, unavailable
+  ticker/model thresholds, or price gaps. These do not always block readiness,
+  but missing required exits or valuations make affected financial results
+  incomplete. A missing strategy entry leaves that stock allocation in cash.
+- **Record exclusions:** timing-ineligible predictions are retained in the
+  ledgers/exclusions with their reasons and remain represented in expected
+  coverage. Missing prediction slots appear as missing exclusions. Exclusions
+  are not silently counted as scored.
 
-This coverage proposal is implemented for validation and synthetic tests only.
-It remains provisional until Tiffany confirms the definition. Do not use it for
-official reporting before that confirmation. Tiffany's approval is also still
-needed for the official coverage denominator/period policy, source-specific
-expected periods, and the final timing/source eligibility policy (including the
-cutoff and evidence accepted for historical reconstruction). The runner applies
-the current module's timing rules but does not make them official policy.
+The runner opens an existing SQLite cache in read-only mode and does not create
+a missing database. Cache validation checks the `bars`, `coverage`, and `splits`
+tables. The cache is the existing project's interface and is not a new data
+format.
 
-## Input files and required fields
+## Required actual input files
 
-### Existing cached market data
+### Market cache (from Janelle)
 
-`--cache` points to the existing SQLite database. The runner opens it in
-read-only mode and expects the repository cache tables:
+`--cache` must identify the separately frozen official updated SQLite snapshot.
+It must contain:
 
-- `bars`: `symbol`, `session`, `open`, `high`, `low`, `close`, `volume`, `fetched_at`
-- `coverage`: `symbol`, `session`, `checked_at`
-- `splits`: `id`, `symbol`, `session`, `processed_on`, `ratio`
+- `bars(symbol, session, open, high, low, close, volume, fetched_at)`
+- `coverage(symbol, session, checked_at)`
+- `splits(id, symbol, session, processed_on, ratio)`
 
-The JSON configuration must contain the approved cache SHA-256 and the expected
-snapshot ID for every configured ticker. The runner reconstructs the repository
-snapshot fingerprint and checks both references. The relevant cache interface
-is currently internal (`quantsight.data._snapshot`); a future public snapshot
-reader could make this dependency less coupled to implementation details.
+Tiffany/Janelle must supply its approved snapshot reference, exact file, SHA-256,
+snapshot IDs for all five stocks and SPY context, and snapshot cutoff metadata.
+The old December 1 snapshot must be preserved. The December 3 verification
+snapshot must be labeled separately and must not be silently substituted.
 
-### Existing per-prediction records
+### Existing prediction records (from Janelle/model owner)
 
-`--predictions` is a CSV of already-issued or already-reconstructed calls. The
-required columns are:
+`--predictions` is a CSV of already-existing per-stock, per-session records.
+Required columns:
 
 ```text
 ticker, origin_date, target_date, model, predicted_up, actual_up, source_type,
 issued_at, fit_cutoff, selection_cutoff, snapshot_id, model_version
 ```
 
-Optional existing output fields such as `probability_up`, `threshold`, and
-`policy` are retained by the profitability module. `source_type` must explicitly
-be `historical_reconstruction` or `live_forecast`; the runner will not infer it.
-The `model` value must exactly equal a configured model identifier. No aliases
-or same-family substitutions are attempted. `predicted_up` is reused unchanged.
+Include `probability_up` and the applicable ticker/model `threshold` when
+available. The runner checks identifiers and preserves the existing
+`predicted_up`; it neither retrains nor regenerates signals. `source_type` must
+be exactly `historical_reconstruction` or `live_forecast`.
 
-Live records need an issuance timestamp strictly before the target session open.
-Historical records need origin, fit, and selection cutoffs that pass the
-existing exchange-calendar checks. A timing-ineligible row is a warning and a
-record-level exclusion, not a blocking readiness error; it remains in the
-coverage denominator where applicable and its reason is preserved. The runner
-does not retrain or regenerate either kind of prediction.
+Live `issued_at` must precede the target open. Historical records need the
+existing fit/selection/origin/cutoff fields to pass the exchange calendar and
+data-availability rules. It is **unverified** whether existing records cover
+the newly required rolling 21-session historical window; Janelle must confirm
+coverage and provide a dated export. The existing December 1 and December 3
+snapshots are not evidence that the records cover the final rolling window.
 
-### Approved JSON configuration
+### Historical accuracy reference (from Janelle)
 
-`--config` supplies every evaluation-specific value. It must include:
+Official validation requires a per-prediction historical accuracy CSV with:
 
-- `evaluation_kind` (`official` or `synthetic_test`), `run_id`, `run_label`, and `configuration_version`;
-- `starting_capital`, ticker-to-dollar `allocations`, `transaction_cost_rate`, `slippage_rate`, and `confidence_band`;
-- exact `primary_model` and `comparison_model` IDs, `model_versions`, and `model_thresholds` keyed by ticker then model;
-- `expected_periods_by_source`, with `start_date`, `end_date`, and an explicit
-  exchange-session `session_count` for each source;
-- `snapshot_start`, `snapshot_end`, timezone-aware `snapshot_as_of`, and
-  timezone-aware `data_cutoff_at`;
-- `approved_cache_sha256` and `expected_snapshot_ids` keyed by ticker.
+```text
+ticker, origin_date, target_date, model, source_type, predicted_up, actual_up, correct
+```
 
-The runner verifies each configured session count against the exchange
-calendar. It also checks that records are in their source's configured period,
-that ticker/model/source keys are unique, that all configured model IDs appear
-exactly, that model versions and snapshot IDs match, and that required bars are
-present. Missing prices are reported as warnings. A missing entry can leave the
-strategy allocation in cash; a missing required exit, benchmark price, or
-valuation makes the affected return incomplete. The runner never fills in
-prices.
+The runner matches rows by ticker, origin date, target date, exact model, and
+source. It checks prediction, outcome, and correctness fields. Missing rows,
+duplicate keys, or conflicting labels block official readiness. An aggregate
+accuracy percentage alone cannot identify which records disagree.
 
-No official JSON configuration is included because its values require the
-team's final freeze. Do not fill placeholders by guessing. In particular, the
-five-stock universe is expected for the eventual official portfolio, but the
-official model identifiers, per-stock thresholds, source periods, exact cache
-snapshot, cutoff, and official authorization remain external inputs to confirm.
+### Frozen configuration (approved by Tiffany)
 
-## Validation-only command
+The JSON file supplies at minimum:
 
-This checks input files and reports readiness, timing warnings, price warnings,
-and per-model/source coverage counts. It does not call the profitability
-calculation and does not write evaluation outputs:
+- `evaluation_kind`, `run_id`, `run_label`, `configuration_version`, and
+  `data_snapshot_reference`;
+- `starting_capital`, `allocations`, `transaction_cost_rate`, `slippage_rate`,
+  and `confidence_band`;
+- exact `primary_model` / `comparison_model` IDs, `model_versions`, and
+  `model_thresholds` keyed first by ticker then exact model ID;
+- `expected_periods_by_source`, each with `start_date`, `end_date`, and
+  `session_count` (historical must equal the rolling last-21 window; live is
+  separately approved/configured);
+- `final_run_reference_at` with timezone, required for official configuration;
+- `snapshot_start`, `snapshot_end`, timezone-aware `snapshot_as_of`,
+  `data_cutoff_at`, `approved_cache_sha256`, and `expected_snapshot_ids`;
+- `official_evaluation_authorized: true` only after separate final approval.
+
+For an official run, the runner verifies five tickers and USD 2,000 per ticker,
+USD 10,000 total, 0.001 transaction rate, zero extra slippage, and a 0.05
+confidence band. Exact model IDs, versions, per-ticker thresholds, snapshot,
+live coverage dates, and authorization must be filled from approved artifacts,
+not guessed.
+
+## Validation-only command template
+
+Use validation first; it does not calculate returns or create output files.
+Replace every angle-bracket value with a path/reference confirmed by Tiffany
+and Janelle. It is intentionally not executable until placeholders are filled.
 
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.backtesting_evaluation `
-  --cache "<CONFIRMED_EXISTING_CACHE_PATH>" `
-  --predictions "<CONFIRMED_EXISTING_PREDICTION_RECORDS_CSV>" `
-  --config "<APPROVED_FROZEN_CONFIG_JSON>" `
-  --output-dir "<NEW_SEPARATE_OUTPUT_DIRECTORY>" `
+  --cache "<JANELLE_APPROVED_FROZEN_UPDATED_CACHE_PATH>" `
+  --predictions "<JANELLE_EXISTING_PREDICTIONS_FOR_CONFIGURED_PERIODS.csv>" `
+  --config "<TIFFANY_APPROVED_FROZEN_CONFIG.json>" `
+  --historical-accuracy-reference "<JANELLE_DATED_HISTORICAL_ACCURACY_RECORDS.csv>" `
+  --output-dir "<NEW_VALIDATION_OUTPUT_PATH_NOT_YET_CREATED>" `
   --validate-only
 ```
 
-The output directory is required by the command interface but is not created in
-validation-only mode. Exit code 0 means readiness checks passed; exit code 2
-means blocking validation errors prevented readiness. Warnings such as
-timing-ineligible records or missing bars remain visible but do not alone make
-the input unready.
+Exit code 0 means blocking checks passed; exit code 2 means validation is not
+ready. Both outcomes produce a JSON readiness report. Validation does not
+require official execution authorization and does not make an official result.
 
-## Eventual evaluation command template
+## Eventual official evaluation command template
 
-Do not run this command until the official inputs and configuration have been
-frozen and Tiffany has separately authorized the official evaluation. It also
-requires both an authorization field in the configuration and an explicit
-confirmation flag. Replace every angle-bracketed path with a confirmed value.
-The referenced frozen JSON must also contain the approved evaluation dates and
-per-source session counts, exact model IDs/versions, approved thresholds or
-their explicitly unavailable status, capital/allocation/cost settings,
-snapshot dates and IDs, cache checksum, data cutoff, and
-`official_evaluation_authorized: true`. Those values are placeholders for team
-confirmation; none are supplied by this template.
+Do not run this until Tiffany separately authorizes the evaluation after the
+configuration freeze. Every placeholder must be replaced with a confirmed
+value; the configuration itself must include all frozen metadata and explicit
+authorization. The CLI confirmation is a second safeguard.
 
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.backtesting_evaluation `
-  --cache "<CONFIRMED_EXISTING_CACHE_PATH>" `
-  --predictions "<CONFIRMED_EXISTING_PREDICTION_RECORDS_CSV>" `
-  --config "<APPROVED_FROZEN_CONFIG_JSON>" `
-  --output-dir "<NEW_OFFICIAL_OUTPUT_DIRECTORY>" `
+  --cache "<JANELLE_APPROVED_FROZEN_UPDATED_CACHE_PATH>" `
+  --predictions "<JANELLE_EXISTING_PREDICTIONS_FOR_CONFIGURED_PERIODS.csv>" `
+  --config "<TIFFANY_APPROVED_FROZEN_CONFIG.json>" `
+  --historical-accuracy-reference "<JANELLE_DATED_HISTORICAL_ACCURACY_RECORDS.csv>" `
+  --output-dir "<NEW_OFFICIAL_OUTPUT_DIRECTORY_NOT_YET_CREATED>" `
   --confirm-official-evaluation
 ```
 
-The command refuses to overwrite an existing output directory. Official runs
-also require a clean, committed source tree and cannot write into the synthetic
-dry-run directory. Synthetic configurations must use a run label containing
-`SYNTHETIC` and cannot write into a path labeled `official`.
+The runner refuses to overwrite output folders and requires a clean committed
+source revision for official calculations. It also prevents synthetic output
+from being written to an official-looking directory.
 
-## Outputs
+## Outputs for Rico
 
-The runner creates these files in the new output directory:
+Each model and source receives independent strategy, gross simulation,
+benchmark, counts, and scorecard rows. The new output directory contains:
 
-- `summary_scorecard.csv`: separate model/source metrics, including expected,
-  supplied, eligible, scored, missing, excluded and unscored counts, coverage,
-  accuracy, profitability, costs and completion flags;
-- `prediction_ledger.csv`, `trade_ledger.csv`, and `exclusions.csv`;
-- `daily_portfolio.csv`, `benchmark_daily.csv`, and `benchmark_performance.csv`;
+- `summary_scorecard.csv`: gross/net strategy P&L and returns, benchmark P&L,
+  costs/return, excess return, directional accuracy, coverage, all supporting
+  counts, trade counts, low-confidence counts, and completeness fields;
+- `prediction_ledger.csv`, `trade_ledger.csv`, `exclusions.csv`;
+- `daily_portfolio.csv`, `benchmark_daily.csv`, `benchmark_performance.csv`;
 - `low_confidence.csv`;
-- `reproducibility_manifest.json`: input SHA-256 hashes, snapshot references,
-  configured periods, source revision, dirty-tree state, output CSV hashes,
-  runtime Python/platform metadata, run time, and incomplete-result reasons.
+- `reproducibility_manifest.json`, with input hashes, snapshot reference/IDs,
+  source periods, run reference, code revision, dirty state, environment, and
+  output checksums.
 
-The manifest's source revision is the Git `HEAD` when execution starts. It is
-not a claim that the code at that revision has passed the final full test suite;
-`source_revision_is_final_test_commit` is explicitly false. For official runs,
-the clean-tree rule means the recorded revision corresponds to the committed
-code used. The manifest excludes its own hash because it contains the hashes of
-the generated CSV outputs.
-
-To independently check a generated CSV checksum in PowerShell, run:
+The code revision in the manifest is the Git `HEAD` at execution time; it does
+not claim to be the final tested commit. `source_revision_is_final_test_commit`
+is false. To recalculate an output checksum:
 
 ```powershell
 Get-FileHash -Algorithm SHA256 "<OUTPUT_DIRECTORY>\summary_scorecard.csv"
 ```
 
-The runner preserves Rico-compatible fields already emitted by the calculation
-module. Gross return and maximum drawdown remain unpopulated, and profit factor
-and Sharpe ratio are not inferred because their conventions are still pending.
+Maximum drawdown remains optional. Profit factor and Sharpe ratio conventions
+have not been defined, so the runner does not invent them.
 
-## Reconciling historical directional accuracy
+## Reconcile historical directional accuracy
 
-The runner uses the saved `predicted_up` calls and their supplied `actual_up`
-outcomes; it does not retrain or recreate predictions. For each exact model and
-source, its scorecard counts correct and incorrect scored rows and calculates
-`correct / scored`. To reconcile this with the existing historical accuracy
-report:
+The runner uses saved `predicted_up` calls and validates supplied `actual_up`
+labels against outcomes built from the read-only split-consistent market
+snapshot. It then compares historical per-prediction records against the
+accuracy-reference CSV using the exact identity key above. Review the validation
+report's `actual_outcome_status`, `accuracy_reference_status`, checked/matched
+counts, and mismatch lists. Then compare scorecard scored/correct/incorrect
+counts and accuracy with the existing historical report, using the exact model,
+source, and period. Any disagreement blocks official validation pending
+resolution. Aggregate-only accuracy reports require a per-prediction export
+from Janelle for record-level reconciliation.
 
-1. Use the same frozen prediction records and compare by exact `model`,
-   `source_type`, `ticker`, and `target_date`.
-2. In `prediction_ledger.csv`, compare `predicted_up`, `actual_up`, `correct`,
-   `scoring_eligible`, and `exclusion_reason` with the corresponding historical
-   records. Only timing-eligible rows with a known actual outcome contribute to
-   directional accuracy.
-3. Compare each model/source's scored count, correct count, incorrect count,
-   and accuracy with the historical report. Investigate any date, outcome,
-   eligibility, or source differences before presenting a reconciliation.
+## Current verification boundary
 
-This is a record-based reconciliation, not an automatic comparison to a
-separate aggregate report file. If the historical report has only aggregate
-counts, its per-prediction records (or an equivalent dated export) are still
-needed to identify the cause of a mismatch. The runner currently trusts the
-provided `actual_up` field; matching it to the approved historical outcome
-records is an integration check that Janelle and Tiffany must confirm.
-
-## Synthetic tests
-
-The runner tests build a tiny SQLite cache and prediction CSV entirely inside
-pytest temporary folders. They cover validation-only behavior, end-to-end file
-generation, refusal to overwrite, cache/snapshot/model/source/timing failures,
-missing prices, complete and partial coverage, zero scored coverage, zero
-supplied coverage, duplicate protection, and source-specific session ranges.
-No live market data or official prediction records are used by these tests.
+Development tests use synthetic cache and prediction fixtures only. No actual
+cache, actual rolling-window predictions, threshold package, or historical
+accuracy export has been verified in this branch. Accordingly, this guide does
+not claim actual-data compatibility or report official profitability figures.

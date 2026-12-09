@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
-from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from dataclasses import asdict, dataclass, replace
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+from math import isclose
 from pathlib import Path
 import platform
 import sqlite3
@@ -21,6 +22,7 @@ from typing import Any
 import pandas as pd
 
 from quantsight.data import MarketSnapshot, _snapshot
+from quantsight.features import build_features
 from quantsight.profitability import (
     LIVE_SOURCE,
     REPLAY_SOURCE,
@@ -31,7 +33,7 @@ from quantsight.profitability import (
     _bar_problem,
     run_profitability,
 )
-from quantsight.sessions import completed_sessions, sessions
+from quantsight.sessions import NEW_YORK, completed_sessions, sessions
 
 
 KNOWN_SOURCES = (REPLAY_SOURCE, LIVE_SOURCE)
@@ -44,6 +46,10 @@ PREDICTION_REQUIRED = {
     "ticker", "origin_date", "target_date", "model", "predicted_up", "actual_up",
     "source_type", "issued_at", "fit_cutoff", "selection_cutoff", "snapshot_id",
     "model_version",
+}
+ACCURACY_REFERENCE_REQUIRED = {
+    "ticker", "origin_date", "target_date", "model", "source_type",
+    "predicted_up", "actual_up", "correct",
 }
 
 
@@ -64,6 +70,31 @@ class ValidationReport:
     ticker_counts: dict[str, int]
     timing_ineligible_count: int
     coverage_by_model_source: dict[tuple[str, str], dict[str, int | float]]
+    cache_sha256: str | None = None
+    snapshot_ids: dict[str, str] | None = None
+    evaluation_sessions_by_source: dict[str, tuple[str, ...]] | None = None
+    model_versions: dict[str, tuple[str, ...]] | None = None
+    threshold_unavailable_count: int = 0
+    outcome_checked_count: int = 0
+    outcome_mismatch_count: int = 0
+    outcome_mismatches: tuple[dict[str, Any], ...] = ()
+    actual_outcome_status: str = "unverified"
+    actual_accuracy_reference_status: str = "not_supplied"
+    accuracy_reference_matched_count: int = 0
+    accuracy_reference_mismatch_count: int = 0
+    accuracy_reference_mismatches: tuple[dict[str, Any], ...] = ()
+    data_snapshot_reference: str | None = None
+    final_run_reference_at: str | None = None
+    configured_model_thresholds: dict[str, dict[str, Any]] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-ready report with readable model/source coverage keys."""
+        values = asdict(self)
+        values["coverage_by_model_source"] = {
+            f"{model}|{source}": counts
+            for (model, source), counts in self.coverage_by_model_source.items()
+        }
+        return values
 
 
 def _sha256(path: Path) -> str:
@@ -78,7 +109,7 @@ def _load_config(path: Path) -> dict[str, Any]:
     try:
         config = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
-        raise EvaluationInputError(f"Cannot read JSON configuration {path}: {error}") from error
+        raise EvaluationInputError("Configuration file is missing, unreadable, or invalid JSON.") from error
     if not isinstance(config, dict):
         raise EvaluationInputError("Configuration must be a JSON object.")
     required = {
@@ -87,6 +118,7 @@ def _load_config(path: Path) -> dict[str, Any]:
         "confidence_band", "primary_model", "comparison_model", "model_versions",
         "model_thresholds", "expected_periods_by_source", "snapshot_start", "snapshot_end",
         "snapshot_as_of", "data_cutoff_at", "approved_cache_sha256", "expected_snapshot_ids",
+        "data_snapshot_reference",
     }
     missing = sorted(required - set(config))
     if missing:
@@ -97,6 +129,23 @@ def _load_config(path: Path) -> dict[str, Any]:
         raise EvaluationInputError("Configure distinct, exact primary and comparison model identifiers.")
     if config["evaluation_kind"] == "synthetic_test" and "synthetic" not in str(config["run_label"]).lower():
         raise EvaluationInputError("Synthetic configurations must clearly include 'SYNTHETIC' in run_label.")
+    if not str(config["data_snapshot_reference"]).strip():
+        raise EvaluationInputError("data_snapshot_reference must identify the frozen input snapshot.")
+    if config["evaluation_kind"] == "official":
+        config["final_run_reference_at"] = config.get("final_run_reference_at")
+        if not config["final_run_reference_at"]:
+            raise EvaluationInputError("Official configuration requires final_run_reference_at.")
+        if set(config["allocations"]) != {"AAPL", "MSFT", "NVDA", "AMZN", "TSLA"}:
+            raise EvaluationInputError("Official portfolio allocations must cover AAPL, MSFT, NVDA, AMZN, and TSLA exactly.")
+        expected_allocations = {ticker: 2_000.0 for ticker in ("AAPL", "MSFT", "NVDA", "AMZN", "TSLA")}
+        if float(config["starting_capital"]) != 10_000.0 or {
+            ticker: float(value) for ticker, value in config["allocations"].items()
+        } != expected_allocations:
+            raise EvaluationInputError("Official configuration must use $10,000 starting capital and $2,000 per stock.")
+        if float(config["transaction_cost_rate"]) != 0.001 or float(config["slippage_rate"]) != 0.0:
+            raise EvaluationInputError("Official transaction settings must use 0.10% per side and 0% additional slippage.")
+        if float(config["confidence_band"]) != 0.05:
+            raise EvaluationInputError("Official low-confidence band must be inclusive ±0.05 of each applicable threshold.")
     try:
         for source, period in config["expected_periods_by_source"].items():
             if source not in KNOWN_SOURCES:
@@ -118,6 +167,23 @@ def _load_config(path: Path) -> dict[str, Any]:
         raise EvaluationInputError(f"Invalid source-specific evaluation period: {error}") from error
     if not config["expected_periods_by_source"]:
         raise EvaluationInputError("Configure at least one source-specific evaluation period.")
+    if config["evaluation_kind"] == "official":
+        if REPLAY_SOURCE not in config["expected_periods_by_source"]:
+            raise EvaluationInputError("Official configuration requires a historical_reconstruction period.")
+        try:
+            reference = datetime.fromisoformat(config["final_run_reference_at"])
+        except (TypeError, ValueError) as error:
+            raise EvaluationInputError("final_run_reference_at must be a valid timezone-aware timestamp.") from error
+        if reference.utcoffset() is None:
+            raise EvaluationInputError("final_run_reference_at must include a timezone.")
+        last_sessions = _last21_completed_sessions(reference)
+        historical = config["expected_periods_by_source"][REPLAY_SOURCE]
+        if (int(historical["session_count"]) != 21
+                or historical["start_date"] != last_sessions[0].isoformat()
+                or historical["end_date"] != last_sessions[-1].isoformat()):
+            raise EvaluationInputError(
+                "Official historical period must match the last 21 completed XNYS sessions before final_run_reference_at."
+            )
     try:
         _profitability_config(config, next(iter(config["expected_periods_by_source"])), "validation", datetime.now(timezone.utc))
     except (KeyError, TypeError, ValueError) as error:
@@ -125,16 +191,28 @@ def _load_config(path: Path) -> dict[str, Any]:
     return config
 
 
+def _last21_completed_sessions(reference: datetime) -> tuple[date, ...]:
+    """Return the latest 21 sessions whose close and 8:15 p.m. New York cutoff passed."""
+    if reference.utcoffset() is None:
+        raise EvaluationInputError("final_run_reference_at must include a timezone.")
+    last_calendar_day = reference.astimezone(NEW_YORK).date()
+    schedule = sessions(last_calendar_day - timedelta(days=60), last_calendar_day)
+    available = completed_sessions(schedule, reference)
+    if len(available) < 21:
+        raise EvaluationInputError("Cannot derive 21 completed XNYS sessions before final_run_reference_at.")
+    return tuple(available.index[-21:])
+
+
 def _read_only_connection(path: Path) -> sqlite3.Connection:
     if not path.is_file():
-        raise EvaluationInputError(f"Cached market database does not exist: {path}")
-    uri = path.resolve().as_uri() + "?mode=ro"
+        raise EvaluationInputError("configured market cache does not exist or is not a regular file")
     try:
+        uri = path.resolve().as_uri() + "?mode=ro"
         connection = sqlite3.connect(uri, uri=True)
         connection.row_factory = sqlite3.Row
         return connection
-    except sqlite3.Error as error:
-        raise EvaluationInputError(f"Cannot open cached market database read-only: {error}") from error
+    except (OSError, sqlite3.Error) as error:
+        raise EvaluationInputError("configured market cache is unreadable or cannot be opened read-only") from error
 
 
 def _validate_cache_schema(connection: sqlite3.Connection) -> None:
@@ -201,23 +279,85 @@ def _coverage_counts(frame: pd.DataFrame, config: dict[str, Any]) -> dict[tuple[
     return results
 
 
+def _historical_accuracy_reference(
+    path: Path | None, predictions: pd.DataFrame, target_days: set[date], *, official: bool,
+) -> tuple[str, int, tuple[dict[str, Any], ...], list[str], list[str]]:
+    """Compare historical per-prediction accuracy rows using stable identity keys."""
+    if path is None:
+        if official:
+            return "not_supplied", 0, (), ["official validation requires the historical accuracy reference CSV"], []
+        return "not_supplied", 0, (), [], ["historical accuracy reference was not supplied; reconciliation is unverified"]
+    if not path.is_file():
+        return "unreadable", 0, (), ["historical accuracy reference is missing or unreadable"], []
+    try:
+        reference = pd.read_csv(path)
+    except (OSError, ValueError, pd.errors.ParserError):
+        return "unreadable", 0, (), ["historical accuracy reference is missing or unreadable"], []
+    missing = ACCURACY_REFERENCE_REQUIRED - set(reference.columns)
+    if missing:
+        return "invalid_schema", 0, (), [
+            "historical accuracy reference is missing required columns: " + ", ".join(sorted(missing))
+        ], []
+    try:
+        normalized = _normalize_predictions(reference)
+        normalized = normalized.loc[
+            normalized.source_type.eq(REPLAY_SOURCE) & normalized.target_date.isin(target_days)
+        ].copy()
+    except (TypeError, ValueError):
+        return "invalid_schema", 0, (), ["historical accuracy reference contains invalid prediction fields"], []
+    if normalized.duplicated(["ticker", "origin_date", "target_date", "model", "source_type"]).any():
+        return "duplicate_keys", 0, (), ["historical accuracy reference contains duplicate prediction keys"], []
+    current = predictions.loc[
+        predictions.source_type.eq(REPLAY_SOURCE) & predictions.target_date.isin(target_days)
+    ].copy()
+    key_columns = ["ticker", "origin_date", "target_date", "model", "source_type"]
+    current_by_key = {tuple(row[key] for key in key_columns): row for _, row in current.iterrows()}
+    reference_by_key = {tuple(row[key] for key in key_columns): row for _, row in normalized.iterrows()}
+    mismatches: list[dict[str, Any]] = []
+    if set(current_by_key) != set(reference_by_key):
+        for key in sorted(set(current_by_key) ^ set(reference_by_key), key=str):
+            mismatches.append({"prediction_key": tuple(map(str, key)), "reason": "record_missing_from_one_side"})
+    matched = 0
+    for key in sorted(set(current_by_key) & set(reference_by_key), key=str):
+        current_row, reference_row = current_by_key[key], reference_by_key[key]
+        current_has_outcome = pd.notna(current_row.actual_up)
+        reference_has_outcome = pd.notna(reference_row.actual_up)
+        current_correct = (
+            bool(current_row.predicted_up) == bool(current_row.actual_up)
+            if current_has_outcome else None
+        )
+        reference_correct = bool(reference_row.correct) if pd.notna(reference_row.correct) else None
+        if (bool(current_row.predicted_up) != bool(reference_row.predicted_up)
+                or current_has_outcome != reference_has_outcome
+                or (current_has_outcome and bool(current_row.actual_up) != bool(reference_row.actual_up))
+                or (current_correct is None) != (reference_correct is None)
+                or (current_correct is not None and current_correct != reference_correct)):
+            mismatches.append({
+                "prediction_key": tuple(map(str, key)),
+                "reason": "prediction_outcome_or_correctness_differs",
+            })
+        else:
+            matched += 1
+    status = "matched" if not mismatches else "mismatch"
+    errors = ["historical accuracy reference mismatch: one or more records do not match"] if mismatches else []
+    return status, matched, tuple(mismatches), errors, []
+
+
 def validate_files(cache_path: str | Path, prediction_path: str | Path,
-                   config_path: str | Path) -> ValidationReport:
-    """Check schemas, provenance, dates, timing and coverage without simulating P&L."""
+                   config_path: str | Path,
+                   historical_accuracy_reference_path: str | Path | None = None) -> ValidationReport:
+    """Validate schemas, snapshot identity, outcomes, timing and coverage only."""
     cache, prediction_file, config_file = map(Path, (cache_path, prediction_path, config_path))
+    accuracy_reference = Path(historical_accuracy_reference_path) if historical_accuracy_reference_path else None
     config = _load_config(config_file)
     errors: list[str] = []
     warnings: list[str] = []
-    if config["evaluation_kind"] == "official" and set(config["allocations"]) != {
-        "AAPL", "MSFT", "NVDA", "AMZN", "TSLA",
-    }:
-        errors.append("official portfolio allocations must cover AAPL, MSFT, NVDA, AMZN, and TSLA exactly")
     if not prediction_file.is_file():
-        raise EvaluationInputError(f"Prediction records file does not exist: {prediction_file}")
+        raise EvaluationInputError("prediction records file is missing or unreadable")
     try:
         raw = pd.read_csv(prediction_file)
-    except Exception as error:
-        raise EvaluationInputError(f"Cannot read prediction records CSV: {error}") from error
+    except (OSError, ValueError, pd.errors.ParserError) as error:
+        raise EvaluationInputError("prediction records file is missing, unreadable, or malformed") from error
     missing_columns = PREDICTION_REQUIRED - set(raw.columns)
     if missing_columns:
         raise EvaluationInputError(
@@ -259,11 +399,10 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
     missing_tickers = ticker_set - observed_tickers
     if missing_tickers and not frame.empty:
         errors.append(f"ticker coverage missing configured tickers: {', '.join(sorted(missing_tickers))}")
-    for source in sources:
-        target_days = set(_source_sessions(config, source))
+    source_days = {source: set(_source_sessions(config, source)) for source in sources}
+    for source, target_days in source_days.items():
         source_rows = frame.loc[frame.source_type.eq(source)]
-        outside = source_rows.loc[~source_rows.target_date.isin(target_days)]
-        if not outside.empty:
+        if not source_rows.loc[~source_rows.target_date.isin(target_days)].empty:
             errors.append(f"{source} predictions fall outside its configured evaluation dates")
         if source_rows.empty:
             warnings.append(f"{source} has no prediction records; its configured coverage will be zero")
@@ -273,16 +412,18 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
         snapshot_end = date.fromisoformat(config["snapshot_end"])
         snapshot_as_of = datetime.fromisoformat(config["snapshot_as_of"])
     except (TypeError, ValueError) as error:
-        raise EvaluationInputError(f"Invalid snapshot date or timestamp: {error}") from error
+        raise EvaluationInputError("snapshot start/end or timezone-aware snapshot_as_of is invalid") from error
     if snapshot_as_of.utcoffset() is None:
         raise EvaluationInputError("snapshot_as_of must include a timezone.")
-    if _sha256(cache) != str(config["approved_cache_sha256"]).lower():
-        errors.append("market cache SHA-256 does not match approved_cache_sha256")
-    configured_sessions = {day for source in sources for day in _source_sessions(config, source)}
-    if min(configured_sessions) < snapshot_start or max(configured_sessions) > snapshot_end:
+    configured_sessions = set().union(*source_days.values()) if source_days else set()
+    if configured_sessions and (min(configured_sessions) < snapshot_start or max(configured_sessions) > snapshot_end):
         errors.append("snapshot date range does not contain all configured source evaluation periods")
+    cache_hash: str | None = None
     snapshots: dict[str, MarketSnapshot] = {}
     try:
+        cache_hash = _sha256(cache)
+        if cache_hash != str(config["approved_cache_sha256"]).lower():
+            errors.append("market cache SHA-256 does not match approved_cache_sha256")
         with closing(_read_only_connection(cache)) as connection:
             _validate_cache_schema(connection)
             full_schedule = sessions(snapshot_start, snapshot_end)
@@ -290,7 +431,7 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
             if not configured_sessions.issubset(set(eligible)):
                 errors.append("snapshot cutoff does not include every configured evaluation session")
             if not eligible:
-                errors.append("snapshot has no completed and published exchange sessions")
+                errors.append("snapshot has no completed and published XNYS sessions")
             for ticker in ticker_set:
                 try:
                     snapshots[ticker] = _snapshot(
@@ -298,31 +439,48 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
                         snapshot_start, snapshot_end, snapshot_as_of, None,
                     )
                 except Exception as error:
-                    errors.append(f"cannot build {ticker}/SPY snapshot: {error}")
-    except EvaluationInputError:
-        raise
-    except sqlite3.Error as error:
-        raise EvaluationInputError(f"Cannot inspect cache schema/snapshot: {error}") from error
-    expected_ids = config["expected_snapshot_ids"]
+                    errors.append(f"cannot build validated {ticker}/SPY snapshot: {error}")
+    except (EvaluationInputError, OSError, sqlite3.Error) as error:
+        errors.append(f"market cache validation failed: {error}")
+
+    snapshot_ids: dict[str, str] = {}
     for ticker, snapshot in snapshots.items():
-        if expected_ids.get(ticker) != snapshot.snapshot_id:
+        snapshot_ids[ticker] = snapshot.snapshot_id
+        if config["expected_snapshot_ids"].get(ticker) != snapshot.snapshot_id:
             errors.append(f"snapshot ID mismatch for {ticker}")
+
+    threshold_unavailable_count = 0
     if not frame.empty:
         for _, row in frame.iterrows():
-            ticker = str(row.ticker)
-            if ticker in snapshots and str(row.snapshot_id) != snapshots[ticker].snapshot_id:
+            ticker, model = str(row.ticker), str(row.model)
+            if ticker in snapshot_ids and str(row.snapshot_id) != snapshot_ids[ticker]:
                 errors.append(f"prediction snapshot ID mismatch for {ticker} {row.target_date}")
-            declared_version = config["model_versions"].get(str(row.model))
+            declared_version = config["model_versions"].get(model)
             if not declared_version or str(row.model_version) != str(declared_version):
-                errors.append(f"model version mismatch or unavailable for exact model {row.model}")
+                errors.append(f"model version mismatch or unavailable for exact model {model}")
+            configured_threshold = config["model_thresholds"].get(ticker, {}).get(model)
+            record_threshold = row.threshold
+            try:
+                configured_threshold = float(configured_threshold) if pd.notna(configured_threshold) else None
+                record_threshold = float(record_threshold) if pd.notna(record_threshold) else None
+            except (TypeError, ValueError):
+                errors.append(f"invalid threshold value for {ticker}/{model}")
+                continue
+            if configured_threshold is not None and record_threshold is not None and not isclose(
+                configured_threshold, record_threshold, rel_tol=0, abs_tol=1e-12,
+            ):
+                errors.append(f"prediction threshold mismatch for {ticker}/{model}")
+            if configured_threshold is None and record_threshold is None:
+                threshold_unavailable_count += 1
+
     timing_flags: list[bool] = []
     timing_reasons: list[str | None] = []
     for _, row in frame.iterrows():
         try:
-            eligible, reason = _source_timing(row)
+            timing_ok, reason = _source_timing(row)
         except Exception:
-            eligible, reason = False, "target_or_origin_not_in_exchange_calendar"
-        timing_flags.append(eligible)
+            timing_ok, reason = False, "target_or_origin_not_in_XNYS_calendar"
+        timing_flags.append(timing_ok)
         timing_reasons.append(reason)
     frame["_timing_ok"] = timing_flags
     frame["_timing_reason"] = timing_reasons
@@ -330,30 +488,105 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
     late = frame.loc[~frame._timing_ok]
     if not late.empty:
         reasons = sorted(set(late._timing_reason.dropna().astype(str)))
-        warnings.append(
-            f"{len(late)} prediction(s) fail timing eligibility and will be excluded: {', '.join(reasons)}"
+        warnings.append(f"{len(late)} prediction(s) fail timing eligibility and will be excluded: {', '.join(reasons)}")
+    if threshold_unavailable_count:
+        warnings.append(f"{threshold_unavailable_count} prediction(s) have no applicable threshold; confidence is unavailable")
+
+    outcome_mismatches: list[dict[str, Any]] = []
+    outcome_checked_count = 0
+    outcome_unverifiable_count = 0
+    outcome_map: dict[tuple[str, date, date], bool] = {}
+    for ticker, snapshot in snapshots.items():
+        try:
+            schedule = sessions(snapshot.start, snapshot.end)
+            features = build_features(snapshot, schedule)
+            for origin, feature_row in features.iterrows():
+                target = feature_row.target_date
+                actual = feature_row.actual_up
+                if pd.notna(target) and pd.notna(actual):
+                    outcome_map[(ticker, origin, target)] = bool(actual)
+        except Exception as error:
+            errors.append(f"cannot derive split-consistent actual outcomes for {ticker}: {error}")
+    for _, row in frame.iterrows():
+        if pd.isna(row.actual_up):
+            continue
+        key = (str(row.ticker), row.origin_date, row.target_date)
+        expected_actual = outcome_map.get(key)
+        if expected_actual is None:
+            outcome_unverifiable_count += 1
+            errors.append(
+                f"actual_up cannot be verified against split-adjusted market closes for {row.ticker} {row.target_date}"
+            )
+            continue
+        outcome_checked_count += 1
+        if bool(row.actual_up) != expected_actual:
+            outcome_mismatches.append({
+                "ticker": str(row.ticker), "origin_date": str(row.origin_date),
+                "target_date": str(row.target_date), "model": str(row.model),
+                "source_type": str(row.source_type), "supplied_actual_up": bool(row.actual_up),
+                "market_actual_up": expected_actual,
+            })
+    if outcome_mismatches:
+        errors.extend(
+            f"actual_up mismatch for {item['ticker']} {item['target_date']} "
+            f"({item['model']}, {item['source_type']})"
+            for item in outcome_mismatches
         )
-    if not frame.empty:
+    actual_outcome_status = (
+        "mismatch" if outcome_mismatches else
+        "unverifiable" if outcome_unverifiable_count else
+        "matched" if outcome_checked_count else "unverified"
+    )
+    if threshold_unavailable_count:
+        warnings.append("low-confidence flags are unavailable where both the record and config omit a threshold")
+
+    if not frame.empty and snapshots:
         for ticker, snapshot in snapshots.items():
-            dates = {day for source in sources for day in _source_sessions(config, source)}
-            ticker_bars = {bar.session: bar for bar in snapshot.rows.bars if bar.symbol.upper() == ticker}
-            for target in dates:
+            for target in set().union(*source_days.values()):
                 if target in snapshot.missing_sessions.get(ticker, ()):
                     warnings.append(f"missing required evaluation prices for {ticker} {target}")
-                elif target in ticker_bars:
-                    problem = _bar_problem(ticker_bars[target])
-                    if problem:
-                        warnings.append(f"invalid required evaluation price for {ticker} {target}: {problem}")
+                else:
+                    bar = next((b for b in snapshot.rows.bars if b.symbol.upper() == ticker and b.session == target), None)
+                    if bar is not None and _bar_problem(bar):
+                        warnings.append(f"invalid required evaluation price for {ticker} {target}: {_bar_problem(bar)}")
+
     counts = _coverage_counts(frame, config)
-    for (model, source), counts_row in counts.items():
-        if counts_row["missing"]:
-            warnings.append(f"{model}/{source} is missing {counts_row['missing']} expected predictions")
+    for (model, source), row_counts in counts.items():
+        if row_counts["missing"]:
+            warnings.append(f"{model}/{source} is missing {row_counts['missing']} expected predictions")
+    reference_source = REPLAY_SOURCE in sources
+    reference_days = source_days.get(REPLAY_SOURCE, set())
+    accuracy_status, accuracy_matched, accuracy_mismatches, accuracy_errors, accuracy_warnings = (
+        _historical_accuracy_reference(accuracy_reference, frame, reference_days,
+                                       official=config["evaluation_kind"] == "official")
+        if reference_source else ("not_applicable", 0, (), [], [])
+    )
+    errors.extend(accuracy_errors)
+    warnings.extend(accuracy_warnings)
     ticker_counts = {ticker: int(frame.ticker.eq(ticker).sum()) for ticker in sorted(ticker_set)}
+    versions = {
+        model: tuple(sorted(frame.loc[frame.model.eq(model), "model_version"].dropna().astype(str).unique()))
+        for model in sorted(observed_models)
+    }
     return ValidationReport(
         ready=not errors, errors=tuple(dict.fromkeys(errors)), warnings=tuple(dict.fromkeys(warnings)),
         model_ids=tuple(sorted(observed_models)), source_types=tuple(sorted(observed_sources)),
         prediction_count=len(frame), ticker_counts=ticker_counts,
         timing_ineligible_count=int((~frame._timing_ok).sum()), coverage_by_model_source=counts,
+        cache_sha256=cache_hash, snapshot_ids=snapshot_ids,
+        evaluation_sessions_by_source={source: tuple(day.isoformat() for day in sorted(days))
+                                       for source, days in source_days.items()},
+        model_versions=versions, threshold_unavailable_count=threshold_unavailable_count,
+        outcome_checked_count=outcome_checked_count,
+        outcome_mismatch_count=len(outcome_mismatches),
+        outcome_mismatches=tuple(outcome_mismatches), actual_outcome_status=actual_outcome_status,
+        actual_accuracy_reference_status=accuracy_status,
+        accuracy_reference_matched_count=accuracy_matched,
+        accuracy_reference_mismatch_count=len(accuracy_mismatches),
+        accuracy_reference_mismatches=accuracy_mismatches,
+        data_snapshot_reference=str(config["data_snapshot_reference"]),
+        final_run_reference_at=config.get("final_run_reference_at"),
+        configured_model_thresholds=config.get("model_thresholds", {}),
     )
 
 
@@ -403,7 +636,8 @@ def _git_revision() -> tuple[str, bool]:
 
 
 def _combine_results(results: list[ProfitabilityResult], coverage: dict[tuple[str, str], dict[str, int | float]],
-                     config: dict[str, Any], predictions: pd.DataFrame) -> ProfitabilityResult:
+                     config: dict[str, Any], predictions: pd.DataFrame,
+                     gross_metrics: dict[tuple[str, str], dict[str, float | None]]) -> ProfitabilityResult:
     if not results:
         raise EvaluationInputError("No configured prediction source has executable records.")
     combine = lambda name: pd.concat([getattr(result, name) for result in results], ignore_index=True)
@@ -432,6 +666,14 @@ def _combine_results(results: list[ProfitabilityResult], coverage: dict[tuple[st
                            for _, row in summary.iterrows()]
     summary["expected_session_count"] = [
         len(_source_sessions(config, str(row.source_type))) for _, row in summary.iterrows()
+    ]
+    summary["strategy_gross_return"] = [
+        gross_metrics.get((str(row.model), str(row.source_type)), {}).get("return", pd.NA)
+        for _, row in summary.iterrows()
+    ]
+    summary["strategy_gross_profit_loss"] = [
+        gross_metrics.get((str(row.model), str(row.source_type)), {}).get("profit_loss", pd.NA)
+        for _, row in summary.iterrows()
     ]
     summary["incorrect_predictions"] = summary["scored_prediction_count"] - summary["correct_predictions"].fillna(0)
     exclusions = combine("exclusions")
@@ -468,7 +710,8 @@ def _combine_results(results: list[ProfitabilityResult], coverage: dict[tuple[st
 
 
 def run_files(cache_path: str | Path, prediction_path: str | Path, config_path: str | Path,
-              output_dir: str | Path, *, official_authorized: bool = False) -> ProfitabilityResult:
+              output_dir: str | Path, *, official_authorized: bool = False,
+              historical_accuracy_reference_path: str | Path | None = None) -> ProfitabilityResult:
     """Run the existing calculator and write separate, checksummed result files."""
     cache, prediction_file, config_file, output = map(Path, (cache_path, prediction_path, config_path, output_dir))
     config = _load_config(config_file)
@@ -487,14 +730,17 @@ def run_files(cache_path: str | Path, prediction_path: str | Path, config_path: 
         raise EvaluationInputError(
             "Synthetic outputs need a separate directory labeled synthetic or dry-run, not official."
         )
+    accuracy_reference = Path(historical_accuracy_reference_path) if historical_accuracy_reference_path else None
     try:
         initial_hashes = {
             "market_cache": _sha256(cache), "predictions": _sha256(prediction_file),
             "configuration": _sha256(config_file),
         }
+        if accuracy_reference is not None:
+            initial_hashes["historical_accuracy_reference"] = _sha256(accuracy_reference)
     except OSError as error:
-        raise EvaluationInputError(f"Cannot read one or more evaluation inputs: {error}") from error
-    report = validate_files(cache, prediction_file, config_file)
+        raise EvaluationInputError("One or more configured evaluation inputs are missing or unreadable.") from error
+    report = validate_files(cache, prediction_file, config_file, accuracy_reference)
     if not report.ready:
         raise EvaluationInputError("Inputs are not ready: " + "; ".join(report.errors))
     frame = _normalize_predictions(pd.read_csv(prediction_file))
@@ -513,22 +759,36 @@ def run_files(cache_path: str | Path, prediction_path: str | Path, config_path: 
             )
     run_started_at = datetime.now(timezone.utc)
     results = []
+    gross_metrics: dict[tuple[str, str], dict[str, float | None]] = {}
     for source in config["expected_periods_by_source"]:
         for model in (config["primary_model"], config["comparison_model"]):
             group_frame = frame.loc[frame.source_type.eq(source) & frame.model.eq(model)].copy()
             if group_frame.empty:
                 continue
+            net_config = _profitability_config(config, source, revision, run_started_at)
             group_result = run_profitability(
-                group_frame, snapshots, _profitability_config(config, source, revision, run_started_at),
+                group_frame, snapshots, net_config,
                 model_identifiers=(model,),
             )
+            gross_result = run_profitability(
+                group_frame, snapshots,
+                replace(net_config, transaction_cost_rate=0.0, slippage_rate=0.0),
+                model_identifiers=(model,),
+            )
+            gross_summary = gross_result.summary.iloc[0]
+            gross_metrics[(str(model), str(source))] = {
+                "return": gross_summary.strategy_net_return,
+                "profit_loss": gross_summary.strategy_net_profit_loss,
+            }
             group_result.summary["role"] = "primary" if model == config["primary_model"] else "comparison"
             results.append(group_result)
-    combined = _combine_results(results, report.coverage_by_model_source, config, frame)
+    combined = _combine_results(results, report.coverage_by_model_source, config, frame, gross_metrics)
     current_hashes = {
         "market_cache": _sha256(cache), "predictions": _sha256(prediction_file),
         "configuration": _sha256(config_file),
     }
+    if accuracy_reference is not None:
+        current_hashes["historical_accuracy_reference"] = _sha256(accuracy_reference)
     if current_hashes != initial_hashes:
         raise EvaluationInputError("An input changed during evaluation; refusing to write results.")
     output.mkdir(parents=True, exist_ok=False)
@@ -547,16 +807,31 @@ def run_files(cache_path: str | Path, prediction_path: str | Path, config_path: 
     manifest = {
         "evaluation_kind": config["evaluation_kind"], "run_id": config["run_id"],
         "run_label": config["run_label"], "configuration_version": config["configuration_version"],
+        "data_snapshot_reference": config["data_snapshot_reference"],
+        "final_run_reference_at": config.get("final_run_reference_at"),
         "source_revision": revision, "working_tree_dirty": dirty,
         "source_revision_is_final_test_commit": False,
         "run_timestamp_utc": run_started_at.isoformat(),
         "runtime": {"python": sys.version.split()[0], "platform": platform.platform()},
         "input_sha256": initial_hashes,
         "snapshot_ids": config["expected_snapshot_ids"],
+        "models": {
+            "primary": config["primary_model"],
+            "comparison": config["comparison_model"],
+            "versions": config["model_versions"],
+            "thresholds_by_ticker": config["model_thresholds"],
+        },
         "expected_periods_by_source": config["expected_periods_by_source"],
         "prediction_sources": list(config["expected_periods_by_source"]),
         "output_sha256": {name: _sha256(output / name) for name in frames},
         "validation_warnings": report.warnings,
+        "actual_outcome_status": report.actual_outcome_status,
+        "actual_outcome_checked_count": report.outcome_checked_count,
+        "actual_outcome_mismatch_count": report.outcome_mismatch_count,
+        "historical_accuracy_reference_status": report.actual_accuracy_reference_status,
+        "historical_accuracy_reference_matched_count": report.accuracy_reference_matched_count,
+        "historical_accuracy_reference_mismatch_count": report.accuracy_reference_mismatch_count,
+        "threshold_unavailable_count": report.threshold_unavailable_count,
         "incomplete_reasons": combined.incomplete_reasons,
     }
     (output / "reproducibility_manifest.json").write_text(
@@ -571,6 +846,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--predictions", required=True, help="Path to existing prediction-record CSV")
     parser.add_argument("--config", required=True, help="Path to explicitly approved JSON configuration")
     parser.add_argument("--output-dir", required=True, help="New, separate output directory")
+    parser.add_argument(
+        "--historical-accuracy-reference",
+        help="Historical per-prediction accuracy CSV used for record-level reconciliation",
+    )
     parser.add_argument("--validate-only", action="store_true", help="Check readiness without calculating results")
     parser.add_argument(
         "--confirm-official-evaluation", action="store_true",
@@ -583,25 +862,32 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.validate_only:
-            report = validate_files(args.cache, args.predictions, args.config)
-            print(json.dumps({
-                "ready": report.ready, "errors": report.errors, "warnings": report.warnings,
-                "model_ids": report.model_ids, "source_types": report.source_types,
-                "prediction_count": report.prediction_count,
-                "timing_ineligible_count": report.timing_ineligible_count,
-                "coverage_by_model_source": {f"{model}|{source}": values
-                                             for (model, source), values in report.coverage_by_model_source.items()},
-            }, indent=2, default=str))
+            report = validate_files(
+                args.cache, args.predictions, args.config,
+                args.historical_accuracy_reference,
+            )
+            print(json.dumps(report.to_dict(), indent=2, default=str))
             return 0 if report.ready else 2
         result = run_files(
             args.cache, args.predictions, args.config, args.output_dir,
             official_authorized=args.confirm_official_evaluation,
+            historical_accuracy_reference_path=args.historical_accuracy_reference,
         )
         print(f"Wrote {len(result.summary)} model/source scorecard rows to {args.output_dir}")
         print(f"Financial results complete: {result.complete}")
         return 0
     except EvaluationInputError as error:
-        print(f"Evaluation runner: {error}", file=sys.stderr)
+        if args.validate_only:
+            print(json.dumps({"ready": False, "errors": [str(error)], "warnings": []}, indent=2))
+        else:
+            print(f"Evaluation runner: {error}", file=sys.stderr)
+        return 2
+    except (OSError, sqlite3.Error, pd.errors.ParserError, ValueError, TypeError) as error:
+        message = f"Input validation failed ({type(error).__name__}); inspect the supplied files and configuration."
+        if args.validate_only:
+            print(json.dumps({"ready": False, "errors": [message], "warnings": []}, indent=2))
+        else:
+            print(f"Evaluation runner: {message}", file=sys.stderr)
         return 2
 
 

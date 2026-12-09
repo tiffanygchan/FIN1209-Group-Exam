@@ -46,9 +46,10 @@ def _create_cache(path, *, missing=()):
                 if (ticker, day) in missing:
                     continue
                 base = 100.0 if ticker != "SPY" else 400.0
+                close = base + {ORIGIN: -2.0, DAY_A: 0.0, DAY_B: 1.0}[day]
                 connection.execute(
                     "INSERT INTO bars VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (ticker, day.isoformat(), base, base + 3, base - 2, base + 1,
+                    (ticker, day.isoformat(), base, base + 3, base - 3, close,
                      1000, SNAPSHOT_AS_OF.isoformat()),
                 )
                 connection.execute(
@@ -103,6 +104,8 @@ def _prediction_rows(snapshot_ids):
 def _config(cache_path, snapshot_ids):
     return {
         "evaluation_kind": "synthetic_test",
+        "data_snapshot_reference": "synthetic-snapshot-reference-1",
+        "final_run_reference_at": SNAPSHOT_AS_OF.isoformat(),
         "run_id": "synthetic-test-run-1",
         "run_label": "SYNTHETIC TEST FIXTURE - NOT OFFICIAL RESULTS",
         "configuration_version": "synthetic-test-config-1",
@@ -149,6 +152,17 @@ def _write_inputs(tmp_path, *, missing=()):
     return cache_path, prediction_path, config_path
 
 
+def _refresh_input_snapshot_references(cache_path, prediction_path, config_path):
+    snapshot_ids = _snapshot_ids(cache_path)
+    predictions = pd.read_csv(prediction_path)
+    predictions["snapshot_id"] = predictions.ticker.map(snapshot_ids)
+    predictions.to_csv(prediction_path, index=False)
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["approved_cache_sha256"] = hashlib.sha256(cache_path.read_bytes()).hexdigest()
+    config["expected_snapshot_ids"] = snapshot_ids
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+
 def test_validation_only_checks_inputs_without_running_profitability(tmp_path, monkeypatch):
     cache, predictions, config = _write_inputs(tmp_path)
 
@@ -193,12 +207,68 @@ def test_runner_writes_separate_scorecards_and_auditable_outputs(tmp_path):
     assert summary.supplied_prediction_count.eq(4).all()
     assert summary.eligible_prediction_count.eq(4).all()
     assert summary.scored_prediction_count.eq(4).all()
+    assert summary.strategy_gross_return.to_numpy() == pytest.approx([0.01] * 4)
+    assert summary.strategy_net_return.to_numpy() == pytest.approx(
+        [1.01 * (0.999 / 1.001) ** 2 - 1] * 4,
+    )
+    assert (summary.strategy_gross_return > summary.strategy_net_return).all()
+    assert summary.slippage_rate_per_side.eq(0.0).all()
     assert summary.missing_prediction_count.eq(0).all()
     manifest = json.loads((output_dir / "reproducibility_manifest.json").read_text())
     assert manifest["evaluation_kind"] == "synthetic_test"
     assert manifest["source_revision"]
     assert manifest["source_revision_is_final_test_commit"] is False
+    assert manifest["data_snapshot_reference"] == "synthetic-snapshot-reference-1"
+    assert manifest["models"]["thresholds_by_ticker"]["AAA"][PRIMARY] == 0.55
     assert manifest["output_sha256"]["summary_scorecard.csv"]
+
+
+@pytest.mark.parametrize("cache_failure", ["missing", "malformed", "incompatible", "unreadable"])
+def test_validation_only_reports_cache_failures_without_tracebacks_or_writes(
+    tmp_path, capsys, monkeypatch, cache_failure,
+):
+    cache, predictions, config = _write_inputs(tmp_path)
+    supplied_cache = cache
+    if cache_failure == "missing":
+        supplied_cache = tmp_path / "does-not-exist.sqlite"
+    elif cache_failure == "malformed":
+        cache.write_text("not a sqlite database", encoding="utf-8")
+    elif cache_failure == "incompatible":
+        with sqlite3.connect(cache) as connection:
+            connection.executescript("DROP TABLE bars; DROP TABLE coverage; DROP TABLE splits;")
+            connection.execute("CREATE TABLE unrelated (value TEXT)")
+    elif cache_failure == "unreadable":
+        def unreadable(_path):
+            raise PermissionError("access denied")
+        monkeypatch.setattr(runner, "_read_only_connection", unreadable)
+
+    report = runner.validate_files(supplied_cache, predictions, config)
+    exit_code = runner.main([
+        "--cache", str(supplied_cache), "--predictions", str(predictions),
+        "--config", str(config), "--output-dir", str(tmp_path / "synthetic-cache-failure"),
+        "--validate-only",
+    ])
+    payload = json.loads(capsys.readouterr().out)
+
+    assert not report.ready
+    assert any("cache" in error.lower() or "market" in error.lower() for error in report.errors)
+    assert exit_code == 2
+    assert payload["ready"] is False
+    assert payload["errors"]
+    if cache_failure == "missing":
+        assert not supplied_cache.exists()
+
+
+def test_failed_cache_validation_cannot_create_profitability_outputs(tmp_path):
+    cache, predictions, config = _write_inputs(tmp_path)
+    missing_cache = tmp_path / "never-create-this.sqlite"
+    output = tmp_path / "synthetic-failed-evaluation"
+
+    with pytest.raises(runner.EvaluationInputError):
+        runner.run_files(missing_cache, predictions, config, output)
+
+    assert not missing_cache.exists()
+    assert not output.exists()
 
 
 def test_existing_output_directory_is_never_overwritten(tmp_path):
@@ -224,8 +294,18 @@ def test_synthetic_outputs_require_a_separate_synthetic_directory(tmp_path):
 def test_official_execution_requires_two_explicit_authorization_gates(tmp_path):
     cache, predictions, config_path = _write_inputs(tmp_path)
     config = json.loads(config_path.read_text(encoding="utf-8"))
+    final_reference = datetime(2026, 11, 5, 2, tzinfo=timezone.utc)
+    historical_window = runner._last21_completed_sessions(final_reference)
     config["evaluation_kind"] = "official"
     config["official_evaluation_authorized"] = True
+    config["starting_capital"] = 10_000
+    config["allocations"] = {ticker: 2_000 for ticker in ("AAPL", "MSFT", "NVDA", "AMZN", "TSLA")}
+    config["final_run_reference_at"] = final_reference.isoformat()
+    config["expected_periods_by_source"]["historical_reconstruction"] = {
+        "start_date": historical_window[0].isoformat(),
+        "end_date": historical_window[-1].isoformat(),
+        "session_count": 21,
+    }
     config_path.write_text(json.dumps(config), encoding="utf-8")
 
     with pytest.raises(runner.EvaluationInputError, match="separate approval"):
@@ -292,17 +372,118 @@ def test_ineligible_live_calls_are_excluded_but_remain_in_coverage_denominator(t
 
 
 def test_invalid_price_coverage_is_reported_and_run_results_stay_incomplete(tmp_path):
-    cache, predictions, config = _write_inputs(tmp_path, missing={("AAA", DAY_B)})
+    cache, predictions, config = _write_inputs(tmp_path)
+    with sqlite3.connect(cache) as connection:
+        connection.execute(
+            "UPDATE bars SET open=0 WHERE symbol='AAA' AND session=?", (DAY_B.isoformat(),),
+        )
+    _refresh_input_snapshot_references(cache, predictions, config)
     report = runner.validate_files(cache, predictions, config)
 
     assert report.ready
-    assert any("missing required evaluation prices" in warning for warning in report.warnings)
+    assert any("invalid required evaluation price" in warning for warning in report.warnings)
 
     result = runner.run_files(cache, predictions, config, tmp_path / "synthetic-incomplete")
 
     assert not result.complete
     assert result.summary.benchmark_net_return.isna().any()
     assert not result.summary.complete.all()
+
+
+def test_market_outcomes_are_reconciled_using_split_adjusted_features(tmp_path):
+    cache, predictions, config = _write_inputs(tmp_path)
+    with sqlite3.connect(cache) as connection:
+        connection.execute(
+            "UPDATE bars SET open=50, high=55, low=45, close=50 WHERE symbol='BBB' AND session=?",
+            (DAY_A.isoformat(),),
+        )
+        connection.execute(
+            "UPDATE bars SET open=50, high=55, low=45, close=51 WHERE symbol='BBB' AND session=?",
+            (DAY_B.isoformat(),),
+        )
+        connection.execute(
+            "INSERT INTO splits VALUES (?, ?, ?, ?, ?)",
+            ("synthetic-bbb-split", "BBB", DAY_A.isoformat(), DAY_A.isoformat(), 2.0),
+        )
+    _refresh_input_snapshot_references(cache, predictions, config)
+
+    report = runner.validate_files(cache, predictions, config)
+
+    assert report.ready
+    assert report.outcome_checked_count == 16
+    assert report.outcome_mismatch_count == 0
+    assert report.actual_outcome_status == "matched"
+
+
+def test_actual_up_mismatch_blocks_readiness_and_profitability_outputs(tmp_path):
+    cache, predictions_path, config_path = _write_inputs(tmp_path)
+    rows = pd.read_csv(predictions_path)
+    rows.loc[0, "actual_up"] = False
+    rows.to_csv(predictions_path, index=False)
+
+    report = runner.validate_files(cache, predictions_path, config_path)
+    output = tmp_path / "synthetic-outcome-mismatch"
+    with pytest.raises(runner.EvaluationInputError, match="actual_up mismatch"):
+        runner.run_files(cache, predictions_path, config_path, output)
+
+    assert not report.ready
+    assert report.outcome_mismatch_count == 1
+    assert any("actual_up mismatch" in error for error in report.errors)
+    assert not output.exists()
+
+
+def test_historical_accuracy_reference_is_compared_by_prediction_key(tmp_path):
+    cache, predictions_path, config_path = _write_inputs(tmp_path)
+    rows = pd.read_csv(predictions_path)
+    historical = rows.loc[rows.source_type.eq("historical_reconstruction")].copy()
+    historical["correct"] = historical.predicted_up.eq(historical.actual_up)
+    reference = tmp_path / "synthetic-historical-accuracy.csv"
+    historical.to_csv(reference, index=False)
+
+    report = runner.validate_files(cache, predictions_path, config_path, reference)
+
+    assert report.actual_accuracy_reference_status == "matched"
+    assert report.accuracy_reference_matched_count == 8
+    assert report.accuracy_reference_mismatch_count == 0
+
+
+def test_historical_accuracy_reference_mismatch_blocks_readiness(tmp_path):
+    cache, predictions_path, config_path = _write_inputs(tmp_path)
+    rows = pd.read_csv(predictions_path)
+    historical = rows.loc[rows.source_type.eq("historical_reconstruction")].copy()
+    historical["correct"] = historical.predicted_up.eq(historical.actual_up)
+    historical.loc[historical.index[0], "correct"] = False
+    reference = tmp_path / "synthetic-historical-accuracy.csv"
+    historical.to_csv(reference, index=False)
+
+    report = runner.validate_files(cache, predictions_path, config_path, reference)
+
+    assert not report.ready
+    assert report.actual_accuracy_reference_status == "mismatch"
+    assert report.accuracy_reference_mismatch_count == 1
+    assert any("historical accuracy reference mismatch" in error for error in report.errors)
+
+
+def test_historical_accuracy_reconciliation_preserves_unscored_missing_outcomes(tmp_path):
+    cache, predictions_path, config_path = _write_inputs(tmp_path)
+    rows = pd.read_csv(predictions_path)
+    historical = rows.loc[rows.source_type.eq("historical_reconstruction")].copy()
+    historical["correct"] = historical.predicted_up.eq(historical.actual_up)
+    missing_index = historical.index[0]
+    rows["actual_up"] = rows.actual_up.astype(object)
+    historical["actual_up"] = historical.actual_up.astype(object)
+    historical["correct"] = historical.correct.astype(object)
+    rows.loc[missing_index, "actual_up"] = pd.NA
+    historical.loc[missing_index, ["actual_up", "correct"]] = pd.NA
+    rows.to_csv(predictions_path, index=False)
+    reference = tmp_path / "synthetic-historical-accuracy.csv"
+    historical.to_csv(reference, index=False)
+
+    report = runner.validate_files(cache, predictions_path, config_path, reference)
+
+    assert report.ready
+    assert report.actual_accuracy_reference_status == "matched"
+    assert report.accuracy_reference_matched_count == 8
 
 
 def test_partial_prediction_coverage_keeps_expected_denominator(tmp_path):
@@ -356,6 +537,93 @@ def test_zero_supplied_coverage_is_reported_without_inventing_predictions(tmp_pa
     assert len(report.coverage_by_model_source) == 4
     assert all(row["expected"] == 4 and row["supplied"] == 0 and row["coverage_rate"] == 0
                for row in report.coverage_by_model_source.values())
+
+
+def test_complete_five_stock_historical_window_has_105_expected_predictions():
+    reference = datetime(2026, 11, 5, 2, tzinfo=timezone.utc)
+    window = runner._last21_completed_sessions(reference)
+    config = {
+        "allocations": {ticker: 2_000 for ticker in ("AAPL", "MSFT", "NVDA", "AMZN", "TSLA")},
+        "primary_model": PRIMARY,
+        "comparison_model": COMPARISON,
+        "expected_periods_by_source": {
+            "historical_reconstruction": {
+                "start_date": window[0].isoformat(), "end_date": window[-1].isoformat(),
+                "session_count": len(window),
+            },
+        },
+    }
+    empty = pd.DataFrame(columns=["ticker", "target_date", "model", "source_type", "_timing_ok", "_scoring_ok"])
+
+    counts = runner._coverage_counts(empty, config)
+
+    assert len(window) == 21
+    assert counts[(PRIMARY, "historical_reconstruction")]["expected"] == 105
+    assert counts[(PRIMARY, "historical_reconstruction")]["coverage_rate"] == 0
+
+
+def test_official_historical_window_is_derived_from_final_run_reference():
+    reference = datetime(2026, 11, 5, 2, tzinfo=timezone.utc)
+    window = runner._last21_completed_sessions(reference)
+    schedule = sessions(window[0], window[-1])
+
+    assert len(window) == 21
+    assert window[-1] == date(2026, 11, 4)
+    assert all(value <= reference for value in schedule.available_at)
+    assert all(value <= reference for value in schedule.closes_at)
+
+
+def test_final_run_reference_uses_the_inclusive_815_pm_new_york_publication_cutoff():
+    just_before_cutoff = datetime(2026, 11, 5, 1, 14, tzinfo=timezone.utc)
+    at_cutoff = datetime(2026, 11, 5, 1, 15, tzinfo=timezone.utc)
+
+    before_window = runner._last21_completed_sessions(just_before_cutoff)
+    cutoff_window = runner._last21_completed_sessions(at_cutoff)
+
+    assert before_window[-1] == date(2026, 11, 3)
+    assert cutoff_window[-1] == date(2026, 11, 4)
+
+
+def test_ticker_specific_thresholds_are_used_for_inclusive_confidence_boundary(tmp_path):
+    cache, predictions_path, config_path = _write_inputs(tmp_path)
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    rows = pd.read_csv(predictions_path)
+    config["model_thresholds"]["AAA"] = {model: 0.60 for model in MODELS}
+    rows.loc[rows.ticker.eq("AAA"), "threshold"] = 0.60
+    rows.loc[rows.ticker.eq("AAA"), "probability_up"] = 0.65
+    rows.to_csv(predictions_path, index=False)
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    report = runner.validate_files(cache, predictions_path, config_path)
+    result = runner.run_files(cache, predictions_path, config_path, tmp_path / "synthetic-confidence-output")
+
+    assert report.ready
+    records = result.prediction_records.loc[result.prediction_records.ticker.eq("AAA")]
+    assert records.threshold.eq(0.60).all()
+    assert records.low_confidence.eq(True).all()
+    other = result.prediction_records.loc[result.prediction_records.ticker.eq("BBB")]
+    assert other.threshold.eq(0.55).all()
+
+
+def test_official_config_rejects_historical_period_not_last_21_sessions(tmp_path):
+    cache, _, config_path = _write_inputs(tmp_path)
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    reference = datetime(2026, 11, 5, 2, tzinfo=timezone.utc)
+    window = runner._last21_completed_sessions(reference)
+    config.update({
+        "evaluation_kind": "official",
+        "starting_capital": 10_000,
+        "allocations": {ticker: 2_000 for ticker in ("AAPL", "MSFT", "NVDA", "AMZN", "TSLA")},
+        "final_run_reference_at": reference.isoformat(),
+    })
+    config["expected_periods_by_source"]["historical_reconstruction"] = {
+        "start_date": window[1].isoformat(), "end_date": window[-1].isoformat(),
+        "session_count": 20,
+    }
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(runner.EvaluationInputError, match="last 21 completed"):
+        runner._load_config(config_path)
 
 
 def test_duplicate_predictions_are_rejected_and_do_not_inflate_coverage(tmp_path):
