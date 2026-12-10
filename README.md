@@ -2,9 +2,13 @@
 
 **See beyond the numbers.**
 
+**Educational project, not financial advice.**
+
 QuantSight AI is the FIN1209 Technical Analysis project for forecasting whether the next U.S. trading session will close higher. The Streamlit dashboard shows estimated probabilities, technical indicators, historical predictions, and market regimes for Apple (AAPL), Microsoft (MSFT), NVIDIA (NVDA), Amazon (AMZN), and Tesla (TSLA). It uses SPY as the shared market benchmark.
 
 ## Install and prepare the data
+
+See the [complete user guide](docs/user-guide.md) for detailed instructions and screenshots.
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) if it is missing, then run these commands from the project root. `uv` can obtain Python 3.12 if needed. The test suite runs with controlled local fixtures and needs no API keys.
 
