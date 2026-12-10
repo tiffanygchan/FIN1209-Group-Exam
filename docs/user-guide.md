@@ -111,7 +111,15 @@ On Windows PowerShell, use `curl.exe --fail http://127.0.0.1:8502/_stcore/health
 docker compose down
 ```
 
-This leaves the local image and approved snapshot intact. Docker does not need Alpaca credentials for the cached demonstration. Docker commands are documented in the README and Compose configuration; a fresh Docker health check and Docker-specific screenshots still require runtime verification.
+This leaves the local image and approved snapshot intact. Docker does not need Alpaca credentials for the cached demonstration. Docker smoke testing passed on December 10, 2026, using main commit \`40413ff\` and a temporary read-only mount of the local demonstration cache. The container was healthy, the health endpoint returned \`ok\`, and the AAPL Overview loaded successfully at port 8502.
+
+![Docker container health verification](../09-docker-health.png)
+
+*Docker evidence A. Healthy container and successful HTTP health check.*
+
+![QuantSight AI dashboard running in Docker](../10-docker-overview.png)
+
+*Docker evidence B. AAPL Overview using the December 7 cache. This is application testing evidence, not official evaluation results.*
 
 ## 4. Dashboard Walkthrough
 
@@ -261,7 +269,7 @@ Testing and evaluation limitations:
 - Fresh independent performance is not established by chronological validation or the historical replay.
 - Short evaluation periods and rare market regimes can have small samples. Stocks share market conditions, so pooled outcomes are not necessarily independent.
 - Missing outcomes, missing SPY inputs and unavailable model artifacts can reduce coverage or prevent particular calculations.
-- The recorded macOS test result does not certify every platform, all error paths, Docker operation on the latest revision, or the official profitability figures.
+- The recorded macOS test result does not certify every platform, all error paths, all Docker navigation paths, or the official profitability figures.
 
 See the README and the team's reviewed application testing report for separate verification evidence.
 
@@ -305,12 +313,12 @@ QuantSight AI is intended for academic purposes only. Its predictions represent 
 | Requirement | Status and evidence |
 | --- | --- |
 | Installation and launch instructions | Aligned with supplied README and macOS terminal evidence; Windows PowerShell equivalents documented, not runtime-tested |
-| Actual dashboard screenshots | 12 supplied screenshots reviewed and referenced using repository-relative paths |
+| Actual dashboard screenshots | 14 screenshots reviewed and referenced using repository-relative paths |
 | Exact dashboard navigation and labels | Cross-checked against the supplied `app.py` and screenshot evidence |
 | Troubleshooting | Documented from supplied source/configuration, including actual warning conditions; fresh error-path execution pending |
-| macOS automated tests and Streamlit | Screenshot dated December 9, 2026 records 126 passed and successful Streamlit launch; current revision requires a fresh verification |
-| Docker | README and Compose configuration reviewed; current health check and Docker-specific screenshot evidence pending |
+| macOS automated tests and Streamlit | Screenshot dated December 9, 2026 records 126 passed and successful Streamlit launch; 126 tests also passed on December 10 using main commit 40413ff and the existing Python environment |
+| Docker | README and Compose configuration reviewed; Docker build, health check and AAPL Overview verified on December 10 |
 | Application limitations | Documented, including cache differences, limited test coverage, historical replay and independent evaluation |
 | Final technical review | Pending pull request review and approval; Issue #10 remains open until acceptance criteria are met |
 
-Before closing Issue #10, verify that all referenced screenshots render in the pull request, rerun the approved smoke tests, attach the Docker evidence, and record any remaining platform or test limitations honestly. No official results or restricted data have been modified by this documentation update.
+Before closing Issue #10, verify that all referenced screenshots render in the pull request, review the recorded smoke tests and Docker evidence, and record any remaining platform or test limitations honestly. No official results or restricted data have been modified by this documentation update.
