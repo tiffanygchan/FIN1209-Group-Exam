@@ -16,7 +16,7 @@ Onboarding and team documentation for QuantSight AI. The project leader approved
 | Tiffany Chan | [@tiffanygchan](https://github.com/tiffanygchan) | Project Leader and Lead Developer | Integration and release checks | Leader approved the assignments; individual acceptance not separately recorded |
 | Jvnz Xzjien Baleda | [@jvnzbaleda124-vinzi](https://github.com/jvnzbaleda124-vinzi) | Backtesting and Profitability Developer | Trading simulation and benchmark tests | Accepted |
 | Janelle Dela Cruz | [@delacruzjanelle05](https://github.com/delacruzjanelle05) | Data and Strategy Developer | Free-data verification, integrity checks, and API limits | Pending documented confirmation |
-| Toni Anne Iglesias | [@towniian](https://github.com/towniian) | GitHub and Technical Compliance | CI, access, and independent review coordination | Pending documented confirmation |
+| Toni Anne Iglesias | [@towniian](https://github.com/towniian) | GitHub and Technical Compliance | CI, access, and independent review coordination | Accepted (December 10, 2026) |
 | Chelsea Mejica | [@chelseamejica](https://github.com/chelseamejica) | Strategy Research | Sources and plain-language model rationale | Pending documented confirmation |
 | Francess Villanueva | [@francessvillanueva](https://github.com/francessvillanueva) | Technical Indicators Research | Indicator parameters, examples, and sources | Pending documented confirmation |
 | Androu Joesep Agtarap | [@androuagtarap09](https://github.com/androuagtarap09) | Application Testing | Reproducible reports and manual regression checks | Accepted |
@@ -26,7 +26,7 @@ Onboarding and team documentation for QuantSight AI. The project leader approved
 | Cleon Rosh Holley | [@cleonholley31-dev](https://github.com/cleonholley31-dev) | Main Presenter and System Demonstration | Script and live demo | Pending documented confirmation |
 | Princess May | [@CessLunaa](https://github.com/CessLunaa) | Video Editor | Member clips, timing, and final export | Pending documented confirmation |
 
-The accepted statuses of JVNZ and Androu are from Seannah's recorded updates in [PR #28](https://github.com/tiffanygchan/FIN1209-Group-Exam/pull/28). Trisha's GitHub username is confirmed by her authorship of [PR #25](https://github.com/tiffanygchan/FIN1209-Group-Exam/pull/25); her role acceptance was confirmed on December 10, 2026. A recorded contribution does not automatically establish individual role acceptance or full repository access. Other pending entries indicate missing confirmation in this record, not refusal or absence of contribution.
+The accepted statuses of JVNZ and Androu are from Seannah's recorded updates in [PR #28](https://github.com/tiffanygchan/FIN1209-Group-Exam/pull/28). Trisha's GitHub username is confirmed by her authorship of [PR #25](https://github.com/tiffanygchan/FIN1209-Group-Exam/pull/25); her role acceptance was confirmed on December 10, 2026. A recorded contribution does not automatically establish individual role acceptance or full repository access. Toni formally accepted her assigned role via Microsoft Teams on December 10, 2026, at 10:40 PM Manila time. Her final technical compliance sign-off remains pending. Other pending entries indicate missing confirmation in this record, not refusal or absence of contribution.
 
 See [ROLES.md](ROLES.md) for assignments and contribution evidence.
 
@@ -64,7 +64,7 @@ Educational project, not financial advice. Profitability and predictive accuracy
 - [x] Repository link opens publicly without signing in (recorded in the original onboarding checkpoint).
 - [x] Repository access verified by the owner on December 10, 2026: one owner and 11 active collaborators. All 12 GitHub accounts reconciled with the team roster.
 - [x] Team and project named.
-- [ ] Members and roles confirmed individually. The leader approved the responsibility split; JVNZ, Androu, and Trisha have recorded acceptances, and remaining explicit confirmations are pending in this record.
+- [ ] Members and roles confirmed individually. The leader approved the responsibility split; JVNZ, Androu, Trisha, and Toni have recorded acceptances, and remaining explicit confirmations are pending in this record.
 - [x] Idea chosen.
 - [x] Backtest win definition decided.
 - [x] Stock universe and data provider chosen. Data-source verification documentation merged in PR #16; new-session availability, free-tier feed limitations, frozen inputs and official evaluation validation remain separate checks.
