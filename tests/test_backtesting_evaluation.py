@@ -182,6 +182,44 @@ def test_validation_only_checks_inputs_without_running_profitability(tmp_path, m
     assert report.coverage_by_model_source[(PRIMARY, "historical_reconstruction")]["expected"] == 4
 
 
+def test_validation_accepts_exact_ticker_specific_model_versions(tmp_path):
+    cache, predictions, config_path = _write_inputs(tmp_path)
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    version_map = {
+        "AAA": {PRIMARY: "aaa-primary-v2", COMPARISON: "aaa-comparison-v1"},
+        "BBB": {PRIMARY: "bbb-primary-v4", COMPARISON: "bbb-comparison-v3"},
+    }
+    config.pop("model_versions")
+    config["model_versions_by_ticker"] = version_map
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    rows = pd.read_csv(predictions)
+    rows["model_version"] = [version_map[row.ticker][row.model] for row in rows.itertuples()]
+    rows.to_csv(predictions, index=False)
+
+    report = runner.validate_files(cache, predictions, config_path)
+
+    assert report.ready
+    assert report.model_versions == {
+        PRIMARY: ("aaa-primary-v2", "bbb-primary-v4"),
+        COMPARISON: ("aaa-comparison-v1", "bbb-comparison-v3"),
+    }
+
+
+def test_incomplete_ticker_specific_versions_do_not_fall_back_to_global_map(tmp_path):
+    cache, predictions, config_path = _write_inputs(tmp_path)
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["model_versions_by_ticker"] = {
+        "AAA": {PRIMARY: "aaa-primary-v2", COMPARISON: "aaa-comparison-v1"},
+        "BBB": {PRIMARY: "bbb-primary-v4"},
+    }
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    report = runner.validate_files(cache, predictions, config_path)
+
+    assert not report.ready
+    assert any("model version mismatch or unavailable" in error for error in report.errors)
+
+
 def test_runner_writes_separate_scorecards_and_auditable_outputs(tmp_path):
     cache, predictions, config = _write_inputs(tmp_path)
     output_dir = tmp_path / "synthetic-output"
@@ -221,6 +259,25 @@ def test_runner_writes_separate_scorecards_and_auditable_outputs(tmp_path):
     assert manifest["data_snapshot_reference"] == "synthetic-snapshot-reference-1"
     assert manifest["models"]["thresholds_by_ticker"]["AAA"][PRIMARY] == 0.55
     assert manifest["output_sha256"]["summary_scorecard.csv"]
+
+
+def test_runner_manifest_preserves_per_ticker_model_versions(tmp_path):
+    cache, predictions, config_path = _write_inputs(tmp_path)
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    versions = {
+        "AAA": {PRIMARY: "aaa-primary-v2", COMPARISON: "aaa-comparison-v2"},
+        "BBB": {PRIMARY: "bbb-primary-v3", COMPARISON: "bbb-comparison-v4"},
+    }
+    config["model_versions_by_ticker"] = versions
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    rows = pd.read_csv(predictions)
+    rows["model_version"] = [versions[row.ticker][row.model] for row in rows.itertuples()]
+    rows.to_csv(predictions, index=False)
+
+    runner.run_files(cache, predictions, config_path, tmp_path / "synthetic-version-output")
+
+    manifest = json.loads((tmp_path / "synthetic-version-output" / "reproducibility_manifest.json").read_text())
+    assert manifest["models"]["versions_by_ticker"] == versions
 
 
 @pytest.mark.parametrize("cache_failure", ["missing", "malformed", "incompatible", "unreadable"])

@@ -115,7 +115,7 @@ def _load_config(path: Path) -> dict[str, Any]:
     required = {
         "evaluation_kind", "run_id", "run_label", "configuration_version",
         "starting_capital", "allocations", "transaction_cost_rate", "slippage_rate",
-        "confidence_band", "primary_model", "comparison_model", "model_versions",
+        "confidence_band", "primary_model", "comparison_model",
         "model_thresholds", "expected_periods_by_source", "snapshot_start", "snapshot_end",
         "snapshot_as_of", "data_cutoff_at", "approved_cache_sha256", "expected_snapshot_ids",
         "data_snapshot_reference",
@@ -123,6 +123,14 @@ def _load_config(path: Path) -> dict[str, Any]:
     missing = sorted(required - set(config))
     if missing:
         raise EvaluationInputError(f"Configuration is missing required values: {', '.join(missing)}")
+    flat_versions = config.get("model_versions", {})
+    ticker_versions = config.get("model_versions_by_ticker")
+    if not isinstance(flat_versions, dict):
+        raise EvaluationInputError("model_versions must be an object when supplied.")
+    if ticker_versions is not None and not isinstance(ticker_versions, dict):
+        raise EvaluationInputError("model_versions_by_ticker must be an object when supplied.")
+    if not flat_versions and ticker_versions is None:
+        raise EvaluationInputError("Configure model_versions or model_versions_by_ticker.")
     if config["evaluation_kind"] not in {"official", "synthetic_test"}:
         raise EvaluationInputError("evaluation_kind must be 'official' or 'synthetic_test'.")
     if not config["primary_model"] or not config["comparison_model"] or config["primary_model"] == config["comparison_model"]:
@@ -455,7 +463,7 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
             ticker, model = str(row.ticker), str(row.model)
             if ticker in snapshot_ids and str(row.snapshot_id) != snapshot_ids[ticker]:
                 errors.append(f"prediction snapshot ID mismatch for {ticker} {row.target_date}")
-            declared_version = config["model_versions"].get(model)
+            declared_version = _configured_model_version(config, ticker, model)
             if not declared_version or str(row.model_version) != str(declared_version):
                 errors.append(f"model version mismatch or unavailable for exact model {model}")
             configured_threshold = config["model_thresholds"].get(ticker, {}).get(model)
@@ -588,6 +596,22 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
         final_run_reference_at=config.get("final_run_reference_at"),
         configured_model_thresholds=config.get("model_thresholds", {}),
     )
+
+
+def _configured_model_version(config: dict[str, Any], ticker: str, model: str) -> Any:
+    """Resolve a ticker-specific artifact version without silent fallback.
+
+    The legacy flat mapping remains supported when the nested mapping is absent.
+    Once `model_versions_by_ticker` is supplied, it is authoritative for every
+    row, so a missing ticker/model entry is reported as unavailable.
+    """
+    ticker_versions = config.get("model_versions_by_ticker")
+    if ticker_versions is not None:
+        model_versions = ticker_versions.get(ticker)
+        if not isinstance(model_versions, dict):
+            return None
+        return model_versions.get(model)
+    return config.get("model_versions", {}).get(model)
 
 
 def _profitability_config(config: dict[str, Any], source: str, revision: str,
@@ -818,7 +842,8 @@ def run_files(cache_path: str | Path, prediction_path: str | Path, config_path: 
         "models": {
             "primary": config["primary_model"],
             "comparison": config["comparison_model"],
-            "versions": config["model_versions"],
+            "versions": config.get("model_versions", {}),
+            "versions_by_ticker": config.get("model_versions_by_ticker"),
             "thresholds_by_ticker": config["model_thresholds"],
         },
         "expected_periods_by_source": config["expected_periods_by_source"],

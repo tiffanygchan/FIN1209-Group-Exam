@@ -160,8 +160,10 @@ The JSON file supplies at minimum:
   `data_snapshot_reference`;
 - `starting_capital`, `allocations`, `transaction_cost_rate`, `slippage_rate`,
   and `confidence_band`;
-- exact `primary_model` / `comparison_model` IDs, `model_versions`, and
-  `model_thresholds` keyed first by ticker then exact model ID;
+- exact `primary_model` / `comparison_model` IDs, per-ticker versions in
+  `model_versions_by_ticker` (or the legacy flat `model_versions` mapping for
+  older configurations), and `model_thresholds` keyed first by ticker then
+  exact model ID;
 - `expected_periods_by_source`, each with `start_date`, `end_date`, and
   `session_count` (historical must equal the rolling last-21 window; live is
   separately approved/configured);
@@ -175,6 +177,12 @@ USD 10,000 total, 0.001 transaction rate, zero extra slippage, and a 0.05
 confidence band. Exact model IDs, versions, per-ticker thresholds, snapshot,
 live coverage dates, and authorization must be filled from approved artifacts,
 not guessed.
+
+When `model_versions_by_ticker` is present, it is authoritative: every
+configured ticker/model pair needs an exact version, and the runner does not
+fall back to `model_versions` for a missing nested entry. If the nested field
+is absent, the legacy flat map continues to work. The reproducibility manifest
+records both maps.
 
 ## Validation-only command template
 
