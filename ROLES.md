@@ -4,22 +4,26 @@ FIN1209 Group 3 has 12 members. The team leader approved these assignments. Indi
 
 ## Members and roles
 
-| Member | Role(s) | Individual acceptance | Main contributions so far |
-| --- | --- | --- | --- |
-| Tiffany Chan | Project Leader and Lead Developer | Pending | Authored the existing application change in [PR #1](https://github.com/tiffanygchan/FIN1209-Group-Exam/pull/1). Compliance integration and release checks pending. |
-| Jvnz Xzjien | Backtesting and Profitability Developer | Pending | Pending trading simulation, benchmark, and test evidence. |
-| Janelle Dela Cruz | Data and Strategy Developer | Pending | Pending free-tier check, data integrity checks, API limits, and final strategy card. |
-| Toni Anne Iglesias | GitHub and Technical Compliance | Pending | Pending GitHub setup, CI, access, and review evidence. |
-| Chelsea Mejica | Strategy Research | Pending | Pending model rationale and research sources. |
-| Francess Villanueva | Technical Indicators Research | Pending | Pending indicator and regime reference table. |
-| Androu | Application Testing | Pending | Pending manual test checklist and any reproducible bug reports. |
-| Rico Niño Braga | Results Documentation and Verification | Pending | Pending scorecard and official-run reconciliation. |
-| Seannah Jude Borbon | Team Documentation | Pending | Pending member confirmations, onboarding updates, and checkpoint evidence. |
-| Trisha Zafe | User Guide and Quality Assurance | Pending | Pending quick-start guide and walkthrough checks. |
-| Cleon Rosh Holley | Main Presenter and System Demonstration | Pending | Pending script, demo rehearsal, and recording. |
-| Princess May | Video Editor | Pending | Pending rough cut, edit log, and final export. |
+**Contribution checkpoint: December 10, 2026**
 
-Unverified account handles and any additional roster details are pending. Contribution credit will be updated from attributable work as it is completed.
+| Member | Role(s) | Individual acceptance | Verified contributions and remaining work |
+| --- | --- | --- | --- |
+| Tiffany Chan | Project Leader and Lead Developer | Leader approved assignments | Built the forecasting dashboard and Docker deployment (PR #1); integrated team contributions, resolved Docker cache access (PR #27), performed regression and functional testing, and submitted integration and QA updates (PRs #31 and #32). Official evaluation and release verification pending. |
+| Jvnz Xzjien Baleda | Backtesting and Profitability Developer | Accepted | Developed the backtesting calculation plan, hand-calculated example, synthetic dry run, profitability implementation, and evaluation runner (PR #29). Official evaluation pending. |
+| Janelle Dela Cruz | Data and Strategy Developer | Pending documented confirmation | Documented Alpaca data access, strategy verification, and dataset scope (PR #16). Updated frozen dataset and evaluation artifacts pending. |
+| Toni Anne Iglesias | GitHub and Technical Compliance | Pending documented confirmation | Added GitHub templates and CI workflow (355503b), conducted local technical testing, and reviewed team PRs. Final compliance report and outstanding reviews pending. |
+| Chelsea Mejica | Strategy Research | Pending documented confirmation | Submitted and revised strategy research and model rationale for Issue #5 (3d4eb9d, a9eb244). |
+| Francess Villanueva | Technical Indicators Research | Pending documented confirmation | Documented indicator windows, regime rules, examples, and references (PR #15). Remaining technical confirmations pending. |
+| Androu Joesep Agtarap | Application Testing | Accepted | Submitted application testing report (PR #18) and integration testing updates (PR #30). Final QA verification pending. |
+| Rico Niño Braga | Results Documentation and Verification | Pending documented confirmation | Prepared the results scorecard (7841d45) and subsequent documentation revisions. Independent reconciliation of official results pending. |
+| Seannah Jude Borbon | Team Documentation | Pending documented confirmation | Submitted team roster and onboarding documentation (PR #28), with additional revisions assisted by the project leader. Independent review pending. |
+| Trisha Zafe | User Guide and Quality Assurance | Accepted | Authored the user guide (PR #25), with additional technical revisions assisted by the project leader. Guide merged; final walkthrough limitations remain documented. |
+| Cleon Rosh Holley | Main Presenter and System Demonstration | Pending documented confirmation | Submitted presentation script (fbfe316). Final live demonstration and verified results recording pending. |
+| Princess May Saluna | Video Editor | Pending documented confirmation | Submitted video clip list and editing outline (PR #24). Final editing, verified results integration, and export pending. |
+
+Repository access has been verified for all 12 members by the repository owner. All 12 members have attributable non-merge commits across the fetched Git references. Commit authorship, pull request reviews, and individual role acceptance are distinct forms of evidence.
+
+Pending confirmations do not indicate an absence of contribution. Official profitability results and final video completion must not be marked complete without supporting evidence.
 
 ## Deliverables and review
 
