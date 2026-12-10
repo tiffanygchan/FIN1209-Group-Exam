@@ -73,7 +73,7 @@ Educational project, not financial advice. Profitability and predictive accuracy
 - [x] Official agent skills copied to the local compliance branch for review (recorded in the original onboarding checkpoint).
 - [x] PR and issue templates and CI workflow are present in the repository. GitHub Actions passed on the reviewed PR #28 revision.
 - [ ] Final template, CI, and repository compliance sign-off by Toni remains pending.
-- [ ] Required academic-use disclaimer and user guide link added through PR #33. The project owner verified 126 passing tests and the Docker runtime disclaimer; independent approval and merge remain to be confirmed.
+- [x] Required academic-use disclaimer and user guide link added through PR #33. The project owner verified 126 passing tests and the Docker runtime disclaimer. Independent approval and CI checks passed, and PR #33 was merged into main on December 10, 2026 (merge commit 2dc2b9d).
 - [x] Branch protection verified on `main`. GitHub requires one approving review with enforcement for administrators. Force pushes and branch deletion are disabled (recorded in the original onboarding checkpoint; current PR #25 also shows approval is required).
 - [x] GitHub task board and assigned issues have been established and inspected by the project owner.
 - [ ] Final reconciliation of all member assignments, issue links, and task completion statuses remains pending.
