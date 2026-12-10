@@ -166,7 +166,7 @@ This update supersedes the earlier pending integration and testing status.
 
 ### Documentation and final approval
 
-- PR #25: User guide revisions submitted for independent review.
+- PR #25: User guide revisions merged into main; independent walkthrough verification remains pending.
 - PR #28: Team documentation revisions submitted; independent review pending.
 - Final integrated demo verification and submission readiness remain pending.
 
