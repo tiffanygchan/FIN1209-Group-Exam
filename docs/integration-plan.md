@@ -128,3 +128,48 @@ are satisfied.
 - Official independent evaluation and profitability integration remain pending.
 - Original market data was not regenerated during these checks.
 
+
+## December 10, 2026 - Integration Verification Update
+
+This update supersedes the earlier pending integration and testing status.
+
+### Completed verification
+
+- PR #21: Revised results documentation merged.
+- PR #29: Profitability evaluation runner merged.
+- PR #30: Application testing and QA integration merged.
+- PR #27: Read-only SQLite access fix independently reviewed and merged.
+- Tested main commit: 5172ad3.
+- Automated tests: 126/126 passed in 14.52 seconds.
+- Docker image successfully rebuilt.
+- Docker container health: healthy.
+- Application health endpoint: OK on local port 8502.
+- Existing Python environment reused for local automated testing.
+
+### Data and evaluation readiness
+
+- Original December 1 dataset remains preserved.
+- December 7 cached data is for demonstration and testing only.
+- Updated frozen dataset and four additional stock model artifacts remain pending.
+- Retain the approved model settings and exclusive training outcome cutoff of October 31, 2025.
+- No model fitting or parameter selection using evaluation-period outcomes.
+- Official evaluation dates must follow the last 21 completed XNYS sessions before the documented final-run reference.
+- Official profitability results remain pending.
+
+### Remaining dependencies
+
+- Janelle: Updated frozen dataset, model artifacts, prediction records and provenance.
+- JVNZ: Configuration preparation, actual-data validation and authorized evaluation.
+- Rico: Independent reconciliation of official results.
+- Toni: Final technical review and compliance sign-off.
+- Cleon and Princess: Final demonstration and verified results presentation.
+
+### Documentation and final approval
+
+- PR #25: User guide revisions submitted for independent review.
+- PR #28: Team documentation revisions submitted; independent review pending.
+- Final integrated demo verification and submission readiness remain pending.
+
+Issue #13 remains in progress until the official evaluation
+and all required independent verification are completed.
+
