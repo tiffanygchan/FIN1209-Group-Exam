@@ -238,13 +238,20 @@ These integration and Docker results provide additional evidence of project prog
 
 ## 15. Independent Windows Verification – December 10–11, 2026
 
-I performed an additional verification of the integrated application on Windows using the updated repository revision.
+I performed a reproduced verification of the integrated application on Windows using the QA documentation branch.
+
+**Original Windows verification:**
+- Repository branch: `main`
+- Verified commit: `5457f13`
+- Automated test suite: **126 tests passed in 89.66 seconds**.
+
+The reproduced verification below used the same code commit, but was performed on the `androu/windows-qa-verification` branch.
 
 **Environment:**
 - Operating system: Windows
 - Shell: Windows PowerShell
 - Python: 3.12.16
-- Repository branch at verification: `main`
+- Repository branch at reproduced verification: `androu/windows-qa-verification`
 - Verified commit: `5457f13`
 
 **Installation and automated testing:**
@@ -316,7 +323,7 @@ These observations are environment-specific and are recorded separately. They do
 
 ## 17. Updated Overall QA Assessment
 
-My independent Windows verification confirms that the project dependencies installed successfully, all 126 automated tests passed, and the Streamlit application launched successfully on commit `5457f13` using Python 3.12.16.
+My original Windows verification on `main` at commit `5457f13` completed with 126 passing automated tests in 89.66 seconds. I reproduced the test run on the `androu/windows-qa-verification` branch, using the same code commit, and again obtained 126 passing tests in 76.01 seconds. The Streamlit application also launched successfully using Python 3.12.16.
 
 The Methodology and Limitations page loaded successfully. However, the five data-dependent dashboard sections displayed the missing local Alpaca cache warning, preventing complete independent functional verification of their data-dependent features.
 
