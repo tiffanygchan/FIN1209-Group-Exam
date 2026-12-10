@@ -325,3 +325,31 @@ The reproduced Windows verification is supported by the newly captured test and 
 Tiffany's additional macOS functional testing results in PR #32 are documented separately. Her successful AAPL optimized prediction and NVDA optimization validation warning are retained as distinct environment-specific observations, together with Toni's separate general model availability warning.
 
 **Overall Status:** Windows installation, automated testing, application launch, and available dashboard navigation checks completed. Data-dependent Windows functionality remains unverified because the authorized cache was unavailable. Project-owner macOS functional testing is documented separately and should not be interpreted as personally verified Windows testing. Further verification and official profitability evaluation remain subject to the project's authorized data and evaluation requirements.
+
+## 18. User Guide and README Walkthrough Checklist
+
+The following checklist distinguishes procedures I personally tested from instructions I reviewed but did not execute.
+
+**Installation and launch**
+- [x] Reviewed the README quick-start instructions.
+- [x] Reviewed the User Guide installation and launch procedures.
+- [x] Personally installed project dependencies using `uv sync --locked --python 3.12`.
+- [x] Personally launched the Streamlit application on Windows.
+- [x] Confirmed that the application opened successfully in the browser.
+
+**Dashboard navigation and documentation**
+- [x] Personally opened Overview.
+- [x] Personally opened Predictive Analytics.
+- [x] Personally opened Historical Backtesting.
+- [x] Personally opened Model Comparison.
+- [x] Personally opened Market Regime Analysis.
+- [x] Personally opened Methodology and Limitations.
+- [x] Confirmed that the academic-purpose disclaimer was displayed.
+- [x] Reviewed the User Guide troubleshooting instructions.
+
+**Procedures not fully tested**
+- [ ] Docker-specific installation and runtime procedures were not personally executed.
+- [ ] All troubleshooting scenarios were not individually reproduced.
+- [ ] Full data-dependent dashboard functionality could not be verified because the authorized Alpaca cache was unavailable.
+
+The checks above reflect my own Windows verification and documentation review. Procedures marked as not tested should not be interpreted as verified functionality.
