@@ -353,3 +353,32 @@ The following checklist distinguishes procedures I personally tested from instru
 - [ ] Full data-dependent dashboard functionality could not be verified because the authorized Alpaca cache was unavailable.
 
 The checks above reflect my own Windows verification and documentation review. Procedures marked as not tested should not be interpreted as verified functionality.
+
+## 19. Project-Owner Functional Verification – December 10, 2026
+
+Tester: Tiffany Chan
+Environment: macOS, Docker
+Working market cache: December 7, 2026
+
+| Test | Actual result | Status |
+|---|---|---|
+| Docker dashboard restart | Dashboard loaded successfully | Pass |
+| Custom backtest dates | Results generated for November 30–December 2 | Pass |
+| Invalid date range | Invalid dates rejected with a validation message | Pass |
+| CSV export | Readable CSV with 21 columns and 16 records | Pass |
+| Exploratory multi-stock comparison | 5 stocks and 250 matched targets displayed | Pass |
+| Missing optimization validation | Expected warning displayed for NVDA | Pass |
+| AAPL prediction | Optimized Logistic Regression output displayed | Pass |
+| Low-confidence warning | Warning displayed near decision threshold | Pass |
+| Chart history selection | Chart updated from six months to one month | Pass |
+| Manual forecast-date selection | Not implemented; target session is automatic | Limitation |
+
+The exported CSV contained 15 completed outcomes and one
+unavailable outcome. Five-stock individual verification was
+performed by the project owner; detailed per-stock outcomes
+and automatic forecast-date verification remain to be confirmed.
+
+These functional checks are separate from official profitability
+evaluation and Androu's original Windows testing.
+
+Final independent QA review remains pending.
