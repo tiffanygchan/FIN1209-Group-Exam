@@ -235,3 +235,93 @@ The project owner also reported successful dashboard integration checks and Dock
 These integration and Docker results provide additional evidence of project progress but are separate from my personally performed Windows testing.
 
 **Overall Status:** Original Windows application testing completed with documented limitations. Latest project-owner integration testing and Docker regression testing reported as passed. Remaining independent functional verification and official profitability evaluation requirements are still pending.
+
+## 15. Independent Windows Verification – December 10–11, 2026
+
+I performed an additional verification of the integrated application on Windows using the updated repository revision.
+
+**Environment:**
+- Operating system: Windows
+- Shell: Windows PowerShell
+- Python: 3.12.16
+- Repository branch at verification: `main`
+- Verified commit: `5457f13`
+
+**Installation and automated testing:**
+- `uv sync --locked --python 3.12` completed successfully.
+- The project source path was configured using `PYTHONPATH=src`.
+- Automated test suite: **126 tests passed in 76.01 seconds**.
+- No test failures were reported.
+
+**Application launch and dashboard navigation:**
+
+The Streamlit application launched successfully using:
+
+`.\.venv\Scripts\python.exe -m streamlit run app.py`
+
+I personally opened and checked the following dashboard sections:
+
+- Overview
+- Predictive Analytics
+- Historical Backtesting
+- Model Comparison
+- Market Regime Analysis
+- Methodology and Limitations
+
+The Methodology and Limitations page loaded successfully and displayed the project's methodology, model descriptions, limitations, and academic-purpose disclaimer.
+
+The five data-dependent sections displayed the warning that no local Alpaca cache was found. Consequently, their data-dependent functionality could not be fully verified in my Windows environment.
+
+**Data and verification limitations:**
+
+- The authorized local Alpaca cache was not available in my environment.
+- I did not regenerate, copy, or modify the approved dataset.
+- I did not independently verify data-dependent predictions, historical backtesting results, model comparisons, or market regime outputs.
+- Docker-specific procedures and the additional macOS functional tests were not personally performed by me.
+
+**Supporting evidence:**
+
+The following screenshots were captured during a reproduced Windows verification on December 10–11, 2026:
+
+- `docs/evidence/windows-pytest-verification.png` – PowerShell output showing 126 passing automated tests.
+- `docs/evidence/windows-streamlit-launch.png` – Successfully launched dashboard with the missing Alpaca cache warning.
+
+These screenshots document the reproduced verification, not the original December 10 test execution. No screenshots were retained from the original execution.
+
+## 16. Additional Project-Owner Functional Testing – PR #32
+
+Tiffany provided additional functional testing results from her separate macOS environment through PR #32. These results are documented as project-owner testing and were not independently reproduced on my Windows machine.
+
+The reported verification activities included:
+
+- Docker dashboard restart.
+- Historical backtest date controls and invalid date range validation.
+- CSV export.
+- Five-stock comparison.
+- Optimization validation warning behavior.
+- AAPL optimized Logistic Regression prediction.
+- Low-confidence warning behavior.
+- Chart history selection.
+
+**AAPL and NVDA model availability clarification:**
+
+Tiffany clarified that during her macOS testing:
+
+- AAPL successfully displayed an optimized Logistic Regression prediction using the available local data cache and model artifacts.
+- NVDA displayed the expected missing optimization validation warning.
+
+Toni's separate observation was a general optimized-model availability warning from her macOS testing environment. She did not specifically verify whether that warning concerned AAPL or NVDA.
+
+These observations are environment-specific and are recorded separately. They do not establish optimized-model availability across all environments or tickers.
+
+## 17. Updated Overall QA Assessment
+
+My independent Windows verification confirms that the project dependencies installed successfully, all 126 automated tests passed, and the Streamlit application launched successfully on commit `5457f13` using Python 3.12.16.
+
+The Methodology and Limitations page loaded successfully. However, the five data-dependent dashboard sections displayed the missing local Alpaca cache warning, preventing complete independent functional verification of their data-dependent features.
+
+The reproduced Windows verification is supported by the newly captured test and application screenshots in `docs/evidence/`.
+
+Tiffany's additional macOS functional testing results in PR #32 are documented separately. Her successful AAPL optimized prediction and NVDA optimization validation warning are retained as distinct environment-specific observations, together with Toni's separate general model availability warning.
+
+**Overall Status:** Windows installation, automated testing, application launch, and available dashboard navigation checks completed. Data-dependent Windows functionality remains unverified because the authorized cache was unavailable. Project-owner macOS functional testing is documented separately and should not be interpreted as personally verified Windows testing. Further verification and official profitability evaluation remain subject to the project's authorized data and evaluation requirements.
