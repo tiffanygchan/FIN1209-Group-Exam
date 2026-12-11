@@ -456,8 +456,16 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
             if ticker in snapshot_ids and str(row.snapshot_id) != snapshot_ids[ticker]:
                 errors.append(f"prediction snapshot ID mismatch for {ticker} {row.target_date}")
             declared_version = config["model_versions"].get(model)
-            if not declared_version or str(row.model_version) != str(declared_version):
-                errors.append(f"model version mismatch or unavailable for exact model {model}")
+            if isinstance(declared_version, dict):
+                declared_version = declared_version.get(ticker)
+            if (
+                not isinstance(declared_version, str)
+                or not declared_version.strip()
+                or str(row.model_version) != declared_version
+            ):
+                errors.append(
+                    f"model version mismatch or unavailable for exact model {model} ({ticker})"
+                )
             configured_threshold = config["model_thresholds"].get(ticker, {}).get(model)
             record_threshold = row.threshold
             try:

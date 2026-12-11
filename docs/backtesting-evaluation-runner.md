@@ -176,6 +176,23 @@ confidence band. Exact model IDs, versions, per-ticker thresholds, snapshot,
 live coverage dates, and authorization must be filled from approved artifacts,
 not guessed.
 
+### Model version configuration
+
+The `model_versions` mapping supports two formats:
+
+- A single exact version string per model ID, when all tickers
+  share the same approved model version.
+- A nested mapping keyed first by exact model ID and then by
+  ticker, when approved artifact versions differ across tickers.
+
+For ticker-specific mappings, each supplied prediction must
+match the configured version for its exact model and ticker.
+Missing or mismatched versions fail validation.
+
+All version values must come from approved frozen artifacts.
+This compatibility support does not change trained models,
+prediction calls, thresholds, or evaluation outcomes.
+
 ## Validation-only command template
 
 Use validation first; it does not calculate returns or create output files.

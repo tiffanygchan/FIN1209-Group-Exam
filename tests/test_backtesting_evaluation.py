@@ -689,3 +689,47 @@ def test_absent_model_source_group_is_reported_with_zero_coverage(tmp_path):
     ]
     assert len(missing_exclusions) == 4
     assert not result.complete
+
+
+@pytest.mark.parametrize("case", ["valid", "mismatch", "missing"])
+def test_ticker_specific_model_versions(tmp_path, case):
+    cache, predictions_path, config_path = _write_inputs(tmp_path)
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    rows = pd.read_csv(predictions_path)
+
+    versions = {
+        model: {
+            ticker: f"{model}-{ticker}-version-1"
+            for ticker in TICKERS
+        }
+        for model in MODELS
+    }
+
+    rows["model_version"] = [
+        versions[model][ticker]
+        for model, ticker in zip(rows["model"], rows["ticker"])
+    ]
+
+    ticker = next(iter(TICKERS))
+
+    if case == "mismatch":
+        versions[PRIMARY][ticker] = "incorrect-version"
+    elif case == "missing":
+        del versions[PRIMARY][ticker]
+
+    config["model_versions"] = versions
+    rows.to_csv(predictions_path, index=False)
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    report = runner.validate_files(
+        cache, predictions_path, config_path
+    )
+
+    if case == "valid":
+        assert report.ready, report.errors
+    else:
+        assert not report.ready
+        assert any(
+            "model version mismatch" in error
+            for error in report.errors
+        )
