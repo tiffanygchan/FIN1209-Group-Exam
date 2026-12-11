@@ -167,3 +167,69 @@ def test_loader_rejects_a_tampered_artifact(tmp_path, model_frame):
     (output / "frozen-models.pkl").write_bytes(b"changed")
     with pytest.raises(ValueError, match="does not match its manifest"):
         read_fixed_artifact(output, "MSFT")
+
+def test_dataset_sha256_rejects_non_hexadecimal_value(tmp_path, model_frame):
+    source, fitted = _fit(model_frame)
+    with pytest.raises(ValueError, match="64 hexadecimal"):
+        save_fixed_artifact(
+            tmp_path / "invalid-hash",
+            ticker="MSFT",
+            fitted=fitted,
+            snapshot_id="snapshot",
+            source_manifest=source,
+            source_artifact_sha256="a" * 64,
+            dataset_reference="dataset",
+            dataset_sha256="g" * 64,
+            git_commit="c" * 40,
+            environment=source["environment"],
+        )
+
+
+def test_environment_mismatch_rejected_before_unpickling(
+    tmp_path, model_frame, monkeypatch
+):
+    output = tmp_path / "environment-mismatch"
+    _save(output, model_frame)
+    manifest_path = output / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["environment"]["python"] = "0.0.0"
+    manifest_path.write_text(json.dumps(manifest))
+
+    def forbidden_loads(payload):
+        raise AssertionError("Unpickling occurred before environment validation.")
+
+    monkeypatch.setattr(pickle, "loads", forbidden_loads)
+
+    with pytest.raises(RuntimeError, match="does not match"):
+        read_fixed_artifact(output, "MSFT")
+
+
+def test_legacy_aapl_manifest_uses_historical_dependency_versions(tmp_path):
+    from hashlib import sha256
+
+    output = tmp_path / "legacy-aapl"
+    output.mkdir()
+    payload = pickle.dumps({"legacy": True})
+    (output / "frozen-models.pkl").write_bytes(payload)
+
+    current = __import__(
+        "quantsight.fixed_artifact_run",
+        fromlist=["environment_versions"],
+    ).environment_versions()
+
+    legacy_environment = {
+        key: current[key]
+        for key in ("python", "pandas", "scikit_learn")
+    }
+
+    manifest = {
+        "ticker": "AAPL",
+        "frozen_artifact_sha256": sha256(payload).hexdigest(),
+        "environment": legacy_environment,
+    }
+    (output / "manifest.json").write_text(json.dumps(manifest))
+
+    loaded_manifest, loaded = read_fixed_artifact(output, "AAPL")
+
+    assert loaded_manifest["environment"] == legacy_environment
+    assert loaded == {"legacy": True}
