@@ -167,4 +167,3 @@ def test_loader_rejects_a_tampered_artifact(tmp_path, model_frame):
     (output / "frozen-models.pkl").write_bytes(b"changed")
     with pytest.raises(ValueError, match="does not match its manifest"):
         read_fixed_artifact(output, "MSFT")
-

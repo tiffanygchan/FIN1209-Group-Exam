@@ -101,7 +101,10 @@ def save_fixed_artifact(
         raise FileExistsError(f"Output already exists; choose a new directory: {output_dir}")
     if not dataset_reference:
         raise ValueError("A dataset reference is required.")
-    if len(dataset_sha256) != 64:
+    if len(dataset_sha256) != 64 or any(
+        character not in "0123456789abcdefABCDEF"
+        for character in dataset_sha256
+    ):
         raise ValueError("The dataset SHA-256 must contain 64 hexadecimal characters.")
     if fitted["latest_training_target"] >= OPTIMIZATION_CUTOFF:
         raise ValueError("Fitted training targets must precede the exclusive training cutoff.")
@@ -156,6 +159,15 @@ def read_fixed_artifact(directory: Path, ticker: str) -> tuple[dict, dict]:
     payload = (directory / "frozen-models.pkl").read_bytes()
     if manifest.get("ticker") != ticker or sha256(payload).hexdigest() != manifest.get("frozen_artifact_sha256"):
         raise ValueError("The saved artifact or ticker does not match its manifest.")
+
+    expected_environment = manifest.get("environment")
+    actual_environment = environment_versions()
+    if not isinstance(expected_environment, dict) or expected_environment != actual_environment:
+        raise RuntimeError(
+            f"Saved artifact environment {expected_environment} does not match "
+            f"the running environment {actual_environment}."
+        )
+
     return manifest, pickle.loads(payload)
 
 
