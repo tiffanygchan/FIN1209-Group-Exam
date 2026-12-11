@@ -611,6 +611,7 @@ def main() -> None:
 
     st.markdown('<div class="qs-header"><h1>QuantSight <span>AI</span></h1>'
                 '<p>See beyond the numbers.</p></div>', unsafe_allow_html=True)
+    st.caption("Educational project, not financial advice.")
     if view == "Methodology and Limitations":
         _methodology()
         return
