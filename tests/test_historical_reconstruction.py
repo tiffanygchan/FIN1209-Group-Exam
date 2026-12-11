@@ -698,12 +698,16 @@ def _synthetic_runner_config(cache_path, config_dir, days, cutoff):
     tickers = ("AAA", "BBB")
     targets = days[280:282]
     snapshot_ids = {}
+    window_snapshot_ids = {}
     with sqlite3.connect(cache_path) as connection:
         eligible = tuple(completed_sessions(sessions(days[0], days[-1]), cutoff).index)
         for ticker in tickers:
             snapshot = _snapshot(connection, ticker, (ticker, "SPY"), eligible,
                                  days[0], days[-1], cutoff, None)
             snapshot_ids[ticker] = snapshot.snapshot_id
+            window_snapshot = _snapshot(connection, ticker, (ticker, "SPY"), targets,
+                                        targets[0], targets[-1], cutoff, None)
+            window_snapshot_ids[ticker] = window_snapshot.snapshot_id
     artifact_map = {ticker: _write_synthetic_pair(config_dir, ticker) for ticker in tickers}
     return {
         "evaluation_kind": "synthetic_test",
@@ -740,6 +744,7 @@ def _synthetic_runner_config(cache_path, config_dir, days, cutoff):
         "data_cutoff_at": cutoff.isoformat(),
         "approved_cache_sha256": hashlib.sha256(cache_path.read_bytes()).hexdigest(),
         "expected_snapshot_ids": snapshot_ids,
+        "expected_evaluation_window_snapshot_ids": window_snapshot_ids,
         "snapshot_metadata_status": "verified",
         "snapshot_approved": True,
         "model_artifacts_by_ticker": artifact_map,
@@ -760,6 +765,12 @@ def _refresh_synthetic_cache_identity(cache_path, config_path):
                               start, end, as_of, None).snapshot_id
             for ticker in config["allocations"]
         }
+        window_dates = reconstruction._source_dates(config)
+        config["expected_evaluation_window_snapshot_ids"] = {
+            ticker: _snapshot(connection, ticker, (ticker, "SPY"), window_dates,
+                              window_dates[0], window_dates[-1], as_of, None).snapshot_id
+            for ticker in config["allocations"]
+        }
     config["approved_cache_sha256"] = hashlib.sha256(cache_path.read_bytes()).hexdigest()
     config_path.write_text(json.dumps(config), encoding="utf-8")
     return config
@@ -770,6 +781,8 @@ def test_reconstruction_export_is_point_in_time_and_runner_compatible(tmp_path):
     days, cutoff = _write_synthetic_cache(cache_path)
     config = _synthetic_runner_config(cache_path, tmp_path, days, cutoff)
     config["historical_window_status"] = "provisional"
+    config["data_retrieved_at"] = (cutoff + timedelta(hours=4)).isoformat()
+    expected_sessions = reconstruction._source_dates(config)
     config_path = tmp_path / "synthetic-config.json"
     config_path.write_text(json.dumps(config), encoding="utf-8")
 
@@ -777,12 +790,16 @@ def test_reconstruction_export_is_point_in_time_and_runner_compatible(tmp_path):
     assert validation.ready, validation.errors
     assert validation.expected_prediction_count == 8
     assert validation.missing_prediction_count == 0
+    assert validation.evaluation_window_snapshot_ids == config["expected_evaluation_window_snapshot_ids"]
+    assert any("retrieved after final_run_reference_at" in warning for warning in validation.warnings)
 
     result = reconstruction.reconstruct_predictions(cache_path, config_path)
     assert len(result.predictions) == 8
     assert result.manifest["run_label"] == config["run_label"]
     assert result.manifest["official_evaluation_authorized"] is False
     assert result.manifest["historical_window_status"] == "provisional"
+    assert result.manifest["data_retrieved_at"] == config["data_retrieved_at"]
+    assert tuple(date.fromisoformat(day) for day in result.manifest["evaluation_sessions"]) == expected_sessions
     assert set(result.predictions.source_type) == {"historical_reconstruction"}
     assert result.predictions.issued_at.eq("").all()
     assert set(result.predictions.model) == {"approved-logistic-id", "approved-forest-id"}
@@ -792,6 +809,10 @@ def test_reconstruction_export_is_point_in_time_and_runner_compatible(tmp_path):
     assert result.predictions.model_version.notna().all()
     assert result.predictions.training_snapshot_id.notna().all()
     assert result.predictions.evaluation_snapshot_id.eq(result.predictions.snapshot_id).all()
+    assert result.predictions.evaluation_window_snapshot_id.notna().all()
+    assert result.predictions.evaluation_window_snapshot_scope.str.contains("2 sessions").all()
+    assert result.predictions.evaluation_snapshot_id.ne(result.predictions.evaluation_window_snapshot_id).all()
+    assert result.manifest["evaluation_window_snapshot_ids"] == config["expected_evaluation_window_snapshot_ids"]
     assert result.predictions.data_snapshot_reference.eq("synthetic-cache-reference").all()
 
     prediction_path = tmp_path / "synthetic-predictions.csv"
@@ -820,6 +841,21 @@ def test_incomplete_feature_history_reports_missing_prediction_slots(tmp_path):
     assert report.expected_prediction_count == 8
     assert report.missing_prediction_count > 0
     assert any("feature coverage is incomplete" in error for error in report.errors)
+
+
+def test_incorrect_21_session_snapshot_id_blocks_reconstruction(tmp_path):
+    cache_path = tmp_path / "window-snapshot-mismatch.sqlite"
+    days, cutoff = _write_synthetic_cache(cache_path)
+    config = _synthetic_runner_config(cache_path, tmp_path, days, cutoff)
+    config["expected_evaluation_window_snapshot_ids"]["AAA"] = "incorrect-snapshot-id"
+    config_path = tmp_path / "window-snapshot-mismatch.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    report = reconstruction.validate_reconstruction_inputs(cache_path, config_path)
+
+    assert not report.ready
+    assert any("21-session evaluation window snapshot ID mismatch for AAA" in error
+               for error in report.errors)
 
 
 def test_unapproved_or_missing_artifacts_block_validation(tmp_path):
@@ -915,6 +951,29 @@ def test_provisional_december_endpoint_derives_expected_xnys_window():
     config["expected_periods_by_source"]["historical_reconstruction"]["end_date"] = "2026-12-10"
     with pytest.raises(reconstruction.ReconstructionInputError, match="does not match"):
         reconstruction._source_dates(config)
+
+
+def test_retrieval_after_reference_preserves_december_10_historical_window():
+    reference = datetime.fromisoformat("2026-12-11T13:30:00+08:00")
+    retrieved_at = datetime.fromisoformat("2026-12-11T13:16:48.793195Z")
+    dates = evaluation_runner._last21_completed_sessions(reference)
+    config = {
+        "evaluation_kind": "official",
+        "final_run_reference_at": reference.isoformat(),
+        "data_retrieved_at": retrieved_at.isoformat(),
+        "expected_periods_by_source": {
+            "historical_reconstruction": {
+                "start_date": dates[0].isoformat(),
+                "end_date": dates[-1].isoformat(),
+                "session_count": 21,
+            },
+        },
+    }
+
+    assert retrieved_at > reference
+    assert dates[0] == date(2026, 11, 11)
+    assert dates[-1] == date(2026, 12, 10)
+    assert reconstruction._source_dates(config) == dates
 
 
 def test_future_bars_and_unpublished_splits_do_not_change_origin_features(tmp_path):

@@ -7,7 +7,7 @@ the responsibility of ``scripts.backtesting_evaluation``.
 from __future__ import annotations
 
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 import hashlib
 from importlib import metadata as package_metadata
@@ -80,6 +80,7 @@ class ReconstructionValidationReport:
     thresholds_by_ticker: dict[str, dict[str, float | None]]
     outcome_vintages_available: bool = False
     outcome_missing_count: int = 0
+    evaluation_window_snapshot_ids: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -765,6 +766,16 @@ def validate_reconstruction_inputs(cache_path: str | Path, config_path: str | Pa
         data_cutoff = datetime.fromisoformat(config["data_cutoff_at"])
         if any(value.utcoffset() is None for value in (final_reference, snapshot_as_of, data_cutoff)):
             raise ValueError("timestamps must include a timezone")
+        retrieved_at_value = config.get("data_retrieved_at")
+        if retrieved_at_value is not None:
+            retrieved_at = datetime.fromisoformat(str(retrieved_at_value))
+            if retrieved_at.utcoffset() is None:
+                raise ValueError("data_retrieved_at must include a timezone")
+            if retrieved_at > final_reference:
+                warnings.append(
+                    "The market cache was retrieved after final_run_reference_at; this is retrospective "
+                    "reconstruction provenance and does not move the historical evaluation window."
+                )
         if snapshot_as_of > final_reference or data_cutoff > final_reference:
             errors.append("snapshot_as_of and data_cutoff_at must not be later than final_run_reference_at.")
         if data_cutoff > snapshot_as_of:
@@ -806,6 +817,7 @@ def validate_reconstruction_inputs(cache_path: str | Path, config_path: str | Pa
 
     tickers = tuple(str(value).upper() for value in config["allocations"])
     snapshot_ids: dict[str, str] = {}
+    evaluation_window_snapshot_ids: dict[str, str] = {}
     feature_ready: set[tuple[str, date]] = set()
     missing_outcomes = 0
     if cache_sha is not None:
@@ -833,6 +845,15 @@ def validate_reconstruction_inputs(cache_path: str | Path, config_path: str | Pa
                         snapshot_ids[ticker] = snapshot.snapshot_id
                         if config.get("expected_snapshot_ids", {}).get(ticker) != snapshot.snapshot_id:
                             errors.append(f"Evaluation snapshot ID mismatch for {ticker}.")
+                        window_snapshot = _snapshot(
+                            connection, ticker, (ticker, MARKET_PROXY), evaluation_days,
+                            evaluation_days[0], evaluation_days[-1],
+                            datetime.fromisoformat(config["snapshot_as_of"]), None,
+                        )
+                        evaluation_window_snapshot_ids[ticker] = window_snapshot.snapshot_id
+                        expected_window_ids = config.get("expected_evaluation_window_snapshot_ids", {})
+                        if expected_window_ids and expected_window_ids.get(ticker) != window_snapshot.snapshot_id:
+                            errors.append(f"21-session evaluation window snapshot ID mismatch for {ticker}.")
                         for day in evaluation_days:
                             if day in snapshot.missing_sessions.get(ticker, ()) or day in snapshot.missing_sessions.get(MARKET_PROXY, ()):
                                 errors.append(f"Missing stock or SPY bar for {ticker} on evaluation session {day}.")
@@ -864,6 +885,9 @@ def validate_reconstruction_inputs(cache_path: str | Path, config_path: str | Pa
     configured_ids = set(config.get("expected_snapshot_ids", {}))
     if configured_ids and configured_ids != set(tickers):
         errors.append("expected_snapshot_ids must cover the configured five stock tickers exactly.")
+    configured_window_ids = set(config.get("expected_evaluation_window_snapshot_ids", {}))
+    if configured_window_ids and configured_window_ids != set(tickers):
+        errors.append("expected_evaluation_window_snapshot_ids must cover the configured five stock tickers exactly.")
     versions = config.get("model_versions_by_ticker", {})
     thresholds = config.get("model_thresholds", {})
     return ReconstructionValidationReport(
@@ -880,6 +904,7 @@ def validate_reconstruction_inputs(cache_path: str | Path, config_path: str | Pa
         thresholds_by_ticker={ticker: dict(values) for ticker, values in thresholds.items()},
         outcome_vintages_available=False,
         outcome_missing_count=missing_outcomes,
+        evaluation_window_snapshot_ids=evaluation_window_snapshot_ids,
     )
 
 
@@ -936,6 +961,12 @@ def reconstruct_predictions(cache_path: str | Path, config_path: str | Path
                         "selection_cutoff": artifact.training_cutoff.isoformat(),
                         "snapshot_id": report.snapshot_ids[ticker],
                         "evaluation_snapshot_id": report.snapshot_ids[ticker],
+                        "evaluation_window_snapshot_id": report.evaluation_window_snapshot_ids[ticker],
+                        "evaluation_window_snapshot_scope": (
+                            f"XNYS sessions {evaluation_days[0].isoformat()} through "
+                            f"{evaluation_days[-1].isoformat()} inclusive; ticker and SPY bars; "
+                            f"{len(evaluation_days)} sessions"
+                        ),
                         "data_snapshot_reference": config["data_snapshot_reference"],
                         "model_version": artifact.version,
                         "policy": str(artifact.manifest.get("policy", "")),
@@ -979,8 +1010,22 @@ def reconstruct_predictions(cache_path: str | Path, config_path: str | Path
         "data_snapshot_reference": config["data_snapshot_reference"],
         "cache_sha256": report.cache_sha256,
         "evaluation_snapshot_ids": report.snapshot_ids,
+        "evaluation_snapshot_scope": {
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+            "as_of": config.get("snapshot_as_of"),
+            "symbols": "ticker plus SPY",
+        },
+        "evaluation_window_snapshot_ids": report.evaluation_window_snapshot_ids,
+        "evaluation_window_snapshot_scope": {
+            "start_date": evaluation_days[0].isoformat(),
+            "end_date": evaluation_days[-1].isoformat(),
+            "session_count": len(evaluation_days),
+            "symbols": "ticker plus SPY",
+        },
         "snapshot_as_of": config.get("snapshot_as_of"),
         "data_cutoff_at": config.get("data_cutoff_at"),
+        "data_retrieved_at": config.get("data_retrieved_at"),
         "final_run_reference_at": config.get("final_run_reference_at"),
         "evaluation_sessions": report.evaluation_sessions,
         "prediction_source": RECONSTRUCTION_SOURCE,
