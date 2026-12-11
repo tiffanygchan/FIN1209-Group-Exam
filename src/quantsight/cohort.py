@@ -24,8 +24,41 @@ def fit_fixed_models(frame: pd.DataFrame, manifest: dict) -> dict:
         if mode not in {"raw", "sigmoid"}:
             raise ValueError(f"Unsupported saved calibration mode {mode}.")
         calibrated = _sigmoid(search.probabilities(candidate), search.actual) if mode == "sigmoid" else None
+        folds = []
+        for number, fold in enumerate(search.folds, start=1):
+            train_dates = fold.train.target_date.dropna()
+            validation_dates = fold.validation.target_date.dropna()
+            folds.append({
+                "fold": number,
+                "training_rows": len(fold.train),
+                "training_target_start": str(train_dates.min())[:10],
+                "training_target_end": str(train_dates.max())[:10],
+                "validation_rows": len(fold.validation),
+                "validation_target_start": str(validation_dates.min())[:10],
+                "validation_target_end": str(validation_dates.max())[:10],
+            })
+        calibration_targets = pd.concat(
+            [fold.validation.target_date for fold in search.folds]
+        ).dropna()
+        validation_evidence = {
+            "method": "chronological expanding-window out-of-fold validation",
+            "folds": folds,
+            "calibration": {
+                "method": mode,
+                "method_detail": (
+                    "Sigmoid calibrator fitted on pooled out-of-fold probabilities "
+                    "from the chronological validation folds."
+                    if mode == "sigmoid" else
+                    "Raw probabilities; no calibrator fitted."
+                ),
+                "calibration_rows": len(search.actual) if mode == "sigmoid" else 0,
+                "calibration_target_start": str(calibration_targets.min())[:10] if mode == "sigmoid" else None,
+                "calibration_target_end": str(calibration_targets.max())[:10] if mode == "sigmoid" else None,
+            },
+        }
         return {"specification": asdict(candidate), "columns": candidate.columns, "estimator": _fit(candidate, training),
-                "calibrator": calibrated, "calibration": mode, "threshold": float(settings["threshold"])}
+                "calibrator": calibrated, "calibration": mode, "threshold": float(settings["threshold"]),
+                "validation_evidence": validation_evidence}
 
     return {"champion": tuple(fit(model) for model in manifest["champion"]),
             "baseline": fit(manifest["baseline"]), "latest_training_target": training.target_date.max(),
