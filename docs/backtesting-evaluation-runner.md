@@ -178,11 +178,28 @@ confidence band. Exact model IDs, versions, per-ticker thresholds, snapshot,
 live coverage dates, and authorization must be filled from approved artifacts,
 not guessed.
 
-When `model_versions_by_ticker` is present, it is authoritative: every
-configured ticker/model pair needs an exact version, and the runner does not
-fall back to `model_versions` for a missing nested entry. If the nested field
-is absent, the legacy flat map continues to work. The reproducibility manifest
-records both maps.
+### Model version configuration
+
+The runner supports three version mapping formats:
+
+- Legacy `model_versions`: model ID to one version string, when all tickers
+  share the same approved model version.
+- `model_versions`: model ID to a nested ticker-to-version map, for
+  ticker-specific versions.
+- `model_versions_by_ticker`: ticker to a nested model-ID-to-version map,
+  also for ticker-specific versions.
+
+When `model_versions_by_ticker` is supplied, it is authoritative. The runner
+does not fall back to `model_versions` for a missing ticker/model pair. When
+only nested `model_versions` is supplied, the runner likewise requires the
+exact model/ticker pair and does not substitute another ticker's version. Every
+prediction must match the configured exact model and ticker version; missing or
+mismatched versions fail validation. The reproducibility manifest records the
+provided mapping forms.
+
+All version values must come from approved frozen artifacts.
+This compatibility support does not change trained models,
+prediction calls, thresholds, or evaluation outcomes.
 
 ## Validation-only command template
 

@@ -464,8 +464,14 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
             if ticker in snapshot_ids and str(row.snapshot_id) != snapshot_ids[ticker]:
                 errors.append(f"prediction snapshot ID mismatch for {ticker} {row.target_date}")
             declared_version = _configured_model_version(config, ticker, model)
-            if not declared_version or str(row.model_version) != str(declared_version):
-                errors.append(f"model version mismatch or unavailable for exact model {model}")
+            if (
+                not isinstance(declared_version, str)
+                or not declared_version.strip()
+                or str(row.model_version) != declared_version
+            ):
+                errors.append(
+                    f"model version mismatch or unavailable for exact model {model} ({ticker})"
+                )
             configured_threshold = config["model_thresholds"].get(ticker, {}).get(model)
             record_threshold = row.threshold
             try:
@@ -599,11 +605,12 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
 
 
 def _configured_model_version(config: dict[str, Any], ticker: str, model: str) -> Any:
-    """Resolve a ticker-specific artifact version without silent fallback.
+    """Resolve the exact model/ticker artifact version without silent fallback.
 
-    The legacy flat mapping remains supported when the nested mapping is absent.
-    Once `model_versions_by_ticker` is supplied, it is authoritative for every
-    row, so a missing ticker/model entry is reported as unavailable.
+    `model_versions_by_ticker` (ticker -> model -> version) is authoritative
+    when supplied. Otherwise, `model_versions` supports the legacy flat
+    model -> version form and the newer model -> ticker -> version form.
+    Missing entries in either nested form never fall back to another mapping.
     """
     ticker_versions = config.get("model_versions_by_ticker")
     if ticker_versions is not None:
@@ -611,7 +618,10 @@ def _configured_model_version(config: dict[str, Any], ticker: str, model: str) -
         if not isinstance(model_versions, dict):
             return None
         return model_versions.get(model)
-    return config.get("model_versions", {}).get(model)
+    configured_version = config.get("model_versions", {}).get(model)
+    if isinstance(configured_version, dict):
+        return configured_version.get(ticker)
+    return configured_version
 
 
 def _profitability_config(config: dict[str, Any], source: str, revision: str,
