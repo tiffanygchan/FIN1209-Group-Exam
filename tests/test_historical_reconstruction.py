@@ -126,6 +126,230 @@ def test_load_artifact_checks_manifest_model_version_and_threshold(tmp_path):
     assert loaded.model["specification"]["family"] == "logistic"
 
 
+def test_janelle_manifest_aliases_nested_validation_and_ticker_model_metadata_load(tmp_path):
+    manifest_path, artifact_path, artifact_sha, _ = _write_artifact(tmp_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.pop("exclusive_outcome_cutoff")
+    manifest["exclusive_training_cutoff"] = "2025-10-31"
+    manifest.pop("component_model_ids")
+    manifest.pop("component_versions")
+    manifest.pop("outer_folds")
+    manifest["validation_evidence"] = {
+        "scheme": "chronological",
+        "outer_folds": [
+            {"validation": {"start_date": "2025-01-02", "end_date": "2025-04-02"}},
+            {"validation": {"start_date": "2025-04-03", "end_date": "2025-07-02"}},
+            {"validation": {"start_date": "2025-07-03", "end_date": "2025-10-30"}},
+        ],
+    }
+    manifest["model_metadata"] = {
+        "AAPL": {
+            "champion[0]": {
+                "model_id": "approved-logistic-v1",
+                "version": "AAPL-logistic-artifact-v1",
+                "artifact_reference": "frozen-models.pkl",
+                "artifact_sha256": artifact_sha,
+                "family": "logistic",
+                "threshold": 0.55,
+            },
+            "baseline": {
+                "model_identifier": "approved-forest-v1",
+                "model_version": "AAPL-forest-artifact-v1",
+                "artifact_reference": {"path": "frozen-models.pkl", "sha256": artifact_sha},
+                "family": "forest",
+                "threshold": 0.50,
+            },
+        },
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+
+    loaded = reconstruction.load_model_artifact(
+        tmp_path,
+        "AAPL",
+        "approved-logistic-v1",
+        {
+            "manifest_path": str(manifest_path.relative_to(tmp_path)),
+            "manifest_sha256": manifest_sha,
+            "artifact_reference": str(artifact_path.relative_to(tmp_path)),
+            "sha256": artifact_sha,
+            "component": "champion[0]",
+            "family": "logistic",
+            "model_id": "approved-logistic-v1",
+            "version": "AAPL-logistic-artifact-v1",
+        },
+        version="AAPL-logistic-artifact-v1",
+        approved_threshold=0.55,
+    )
+
+    assert loaded.training_cutoff == date(2025, 10, 31)
+    assert loaded.model_id == "approved-logistic-v1"
+    assert loaded.version == "AAPL-logistic-artifact-v1"
+    baseline = reconstruction.load_model_artifact(
+        tmp_path,
+        "AAPL",
+        "approved-forest-v1",
+        {
+            "manifest_path": str(manifest_path.relative_to(tmp_path)),
+            "manifest_sha256": manifest_sha,
+            "artifact_reference": str(artifact_path.relative_to(tmp_path)),
+            "sha256": artifact_sha,
+            "component": "baseline",
+            "family": "forest",
+            "model_id": "approved-forest-v1",
+            "version": "AAPL-forest-artifact-v1",
+        },
+        version="AAPL-forest-artifact-v1",
+        approved_threshold=0.50,
+    )
+    assert baseline.family == "forest"
+    assert baseline.threshold == pytest.approx(0.50)
+
+
+def test_janelle_list_model_metadata_and_per_model_chronological_folds_load(tmp_path):
+    manifest_path, artifact_path, artifact_sha, _ = _write_artifact(tmp_path, ticker="MSFT")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.pop("outer_folds")
+    manifest["model_metadata"] = [
+        {
+            "model_identifier": "approved-logistic-v1",
+            "role": "champion",
+            "family": "logistic",
+            "threshold": 0.55,
+            "validation_evidence": {
+                "method": "chronological expanding-window out-of-fold validation",
+                "folds": [
+                    {"validation_target_start": "2025-01-02", "validation_target_end": "2025-04-02"},
+                    {"validation_target_start": "2025-04-03", "validation_target_end": "2025-07-02"},
+                    {"validation_target_start": "2025-07-03", "validation_target_end": "2025-10-30"},
+                ],
+            },
+        },
+        {
+            "model_identifier": "approved-forest-v1",
+            "role": "baseline",
+            "family": "forest",
+            "threshold": 0.50,
+            "validation_evidence": {
+                "method": "chronological expanding-window out-of-fold validation",
+                "folds": [
+                    {"validation_target_start": "2025-01-02", "validation_target_end": "2025-04-02"},
+                    {"validation_target_start": "2025-04-03", "validation_target_end": "2025-07-02"},
+                    {"validation_target_start": "2025-07-03", "validation_target_end": "2025-10-30"},
+                ],
+            },
+        },
+    ]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+
+    loaded = reconstruction.load_model_artifact(
+        tmp_path,
+        "MSFT",
+        "approved-logistic-v1",
+        {
+            "manifest_path": str(manifest_path.relative_to(tmp_path)),
+            "manifest_sha256": manifest_sha,
+            "artifact_path": str(artifact_path.relative_to(tmp_path)),
+            "sha256": artifact_sha,
+            "component": "champion[0]",
+            "family": "logistic",
+            "model_id": "approved-logistic-v1",
+            "version": "MSFT-logistic-artifact-v1",
+        },
+        version="MSFT-logistic-artifact-v1",
+        approved_threshold=0.55,
+    )
+
+    assert loaded.model_id == "approved-logistic-v1"
+    assert loaded.manifest["model_metadata"][0]["role"] == "champion"
+
+
+def test_conflicting_exclusive_training_cutoff_aliases_are_rejected():
+    with pytest.raises(reconstruction.ReconstructionInputError, match="cutoff fields conflict"):
+        reconstruction._normalize_training_cutoff({
+            "exclusive_outcome_cutoff": "2025-10-31",
+            "exclusive_training_cutoff": "2025-11-01",
+        })
+
+
+def test_nested_validation_evidence_requires_chronological_marker():
+    with pytest.raises(reconstruction.ReconstructionInputError, match="explicitly declare chronological"):
+        reconstruction._validation_folds({
+            "validation_evidence": {"folds": [{"start": "2025-01-01", "end": "2025-01-30"}]},
+        })
+
+
+def test_approved_aapl_legacy_exception_reports_missing_metadata_and_runs_frozen_model(tmp_path):
+    manifest_path, artifact_path, artifact_sha, _ = _write_artifact(tmp_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["environment"].pop("numpy")
+    manifest["environment"].pop("scipy")
+    manifest["component_model_ids"].pop("champion[0]")
+    manifest["component_versions"].pop("champion[0]")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+
+    assert reconstruction.AAPL_LEGACY_METADATA_EXCEPTION_ENABLED is True
+    loaded = reconstruction.load_model_artifact(
+        tmp_path,
+        "AAPL",
+        "approved-logistic-v1",
+        {
+            "manifest_path": str(manifest_path.relative_to(tmp_path)),
+            "manifest_sha256": manifest_sha,
+            "artifact_path": str(artifact_path.relative_to(tmp_path)),
+            "sha256": artifact_sha,
+            "component": "champion[0]",
+            "family": "logistic",
+            "model_id": "approved-logistic-v1",
+            "version": "AAPL-logistic-artifact-v1",
+            "enable_aapl_legacy_metadata_exception": True,
+        },
+        version="AAPL-logistic-artifact-v1",
+        approved_threshold=0.55,
+    )
+    assert any("NumPy/SciPy versions are unavailable" in warning for warning in loaded.compatibility_warnings)
+    assert any("component model identifier is not independently recorded" in warning
+               for warning in loaded.compatibility_warnings)
+    scored = reconstruction.score_frozen(
+        {"champion": (loaded.model,), "baseline": loaded.model},
+        pd.DataFrame([{"features_ready": True, "target_date": date(2026, 11, 10), "rsi_14": 0.25}],
+                     index=pd.Index([date(2026, 11, 9)])),
+    )
+    assert len(scored) == 2
+    assert bool(scored.loc[scored.model.eq("champion"), "predicted_up"].iloc[0])
+
+
+def test_aapl_exception_flag_does_not_weaken_other_tickers(tmp_path):
+    manifest_path, artifact_path, artifact_sha, _ = _write_artifact(tmp_path, ticker="MSFT")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["environment"].pop("numpy")
+    manifest["environment"].pop("scipy")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+
+    with pytest.raises(reconstruction.ReconstructionInputError, match="runtime compatibility metadata lacks"):
+        reconstruction.load_model_artifact(
+            tmp_path,
+            "MSFT",
+            "approved-logistic-v1",
+            {
+                "manifest_path": str(manifest_path.relative_to(tmp_path)),
+                "manifest_sha256": manifest_sha,
+                "artifact_path": str(artifact_path.relative_to(tmp_path)),
+                "sha256": artifact_sha,
+                "component": "champion[0]",
+                "family": "logistic",
+                "model_id": "approved-logistic-v1",
+                "version": "MSFT-logistic-artifact-v1",
+                "enable_aapl_legacy_metadata_exception": True,
+            },
+            version="MSFT-logistic-artifact-v1",
+            approved_threshold=0.55,
+        )
+
+
 def test_existing_artifact_accepts_checksum_bound_supplementary_manifest(tmp_path):
     manifest_path, artifact_path, artifact_sha, _ = _write_artifact(tmp_path)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -545,6 +769,7 @@ def test_reconstruction_export_is_point_in_time_and_runner_compatible(tmp_path):
     cache_path = tmp_path / "synthetic.sqlite"
     days, cutoff = _write_synthetic_cache(cache_path)
     config = _synthetic_runner_config(cache_path, tmp_path, days, cutoff)
+    config["historical_window_status"] = "provisional"
     config_path = tmp_path / "synthetic-config.json"
     config_path.write_text(json.dumps(config), encoding="utf-8")
 
@@ -555,6 +780,9 @@ def test_reconstruction_export_is_point_in_time_and_runner_compatible(tmp_path):
 
     result = reconstruction.reconstruct_predictions(cache_path, config_path)
     assert len(result.predictions) == 8
+    assert result.manifest["run_label"] == config["run_label"]
+    assert result.manifest["official_evaluation_authorized"] is False
+    assert result.manifest["historical_window_status"] == "provisional"
     assert set(result.predictions.source_type) == {"historical_reconstruction"}
     assert result.predictions.issued_at.eq("").all()
     assert set(result.predictions.model) == {"approved-logistic-id", "approved-forest-id"}

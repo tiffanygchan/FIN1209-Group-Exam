@@ -33,6 +33,9 @@ from scripts import backtesting_evaluation as evaluation
 RECONSTRUCTION_SOURCE = "historical_reconstruction"
 PORTFOLIO_TICKERS = ("AAPL", "MSFT", "NVDA", "AMZN", "TSLA")
 MODEL_ARTIFACTS_FIELD = "model_artifacts_by_ticker"
+# Tiffany-approved AAPL-only exception. The per-artifact flag is still required;
+# other tickers cannot use it.
+AAPL_LEGACY_METADATA_EXCEPTION_ENABLED = True
 
 
 class ReconstructionInputError(ValueError):
@@ -55,6 +58,7 @@ class FrozenModelArtifact:
     artifact_sha256: str
     manifest_sha256: str
     supplementary_manifest_sha256: str | None
+    compatibility_warnings: tuple[str, ...]
     model: dict[str, Any]
     manifest: dict[str, Any]
 
@@ -124,6 +128,165 @@ def _component(manifest: dict[str, Any], frozen: dict[str, Any], name: str) -> t
     return declared, model
 
 
+def _validate_declared_component(manifest: dict[str, Any], name: str) -> None:
+    """Check the manifest's selected component slot before resolving its metadata."""
+    if name == "baseline":
+        declared = manifest.get("baseline")
+    else:
+        match = re.fullmatch(r"champion\[(\d+)\]", name)
+        if not match:
+            raise ReconstructionInputError("component must be 'baseline' or an exact champion[index] slot.")
+        try:
+            declared = manifest["champion"][int(match.group(1))]
+        except (KeyError, IndexError, TypeError) as error:
+            raise ReconstructionInputError(f"configured artifact component {name!r} is unavailable.") from error
+    if not isinstance(declared, dict):
+        raise ReconstructionInputError(f"configured artifact component {name!r} is malformed.")
+
+
+def _normalize_training_cutoff(manifest: dict[str, Any]) -> date:
+    """Accept the existing and Janelle handoff cutoff names without guessing."""
+    training = manifest.get("training_metadata", {})
+    if not isinstance(training, dict):
+        raise ReconstructionInputError("Artifact training_metadata must be an object.")
+    values = [
+        value for value in (
+            manifest.get("exclusive_outcome_cutoff"),
+            manifest.get("exclusive_training_cutoff"),
+            training.get("exclusive_training_cutoff"),
+        ) if value is not None
+    ]
+    if not values:
+        raise ReconstructionInputError("Artifact exclusive training cutoff metadata is missing.")
+    parsed = {_date(value, "exclusive training cutoff") for value in values}
+    if len(parsed) != 1:
+        raise ReconstructionInputError("Artifact exclusive training cutoff fields conflict.")
+    cutoff = parsed.pop()
+    manifest["exclusive_outcome_cutoff"] = cutoff.isoformat()
+    return cutoff
+
+
+def _model_metadata(manifest: dict[str, Any], ticker: str, component: str, model_id: str) -> dict[str, Any]:
+    """Read model metadata from either a mapping or Janelle's component list."""
+    metadata = manifest.get("model_metadata", {})
+    if isinstance(metadata, list):
+        matches = [
+            item for item in metadata
+            if isinstance(item, dict)
+            and str(item.get("model_id", item.get("model_identifier", ""))) == model_id
+        ]
+        if not matches:
+            role = "baseline" if component == "baseline" else "champion"
+            matches = [item for item in metadata if isinstance(item, dict) and item.get("role") == role]
+        if len(matches) > 1:
+            raise ReconstructionInputError(f"Artifact model metadata is ambiguous for {ticker}/{model_id}.")
+        entry = matches[0] if matches else {}
+        if entry.get("ticker") is not None and str(entry["ticker"]).upper() != ticker:
+            raise ReconstructionInputError(f"Model metadata ticker mismatch for {ticker}/{model_id}.")
+        return entry
+    if not isinstance(metadata, dict):
+        raise ReconstructionInputError("Artifact model_metadata must be an object.")
+    if ticker in metadata:
+        metadata = metadata[ticker]
+        if not isinstance(metadata, dict):
+            raise ReconstructionInputError(f"Artifact model_metadata for {ticker} must be an object.")
+    entry = metadata.get(component, metadata.get(model_id, {}))
+    if not isinstance(entry, dict):
+        raise ReconstructionInputError(f"Artifact model metadata for {ticker}/{model_id} must be an object.")
+    if entry.get("ticker") is not None and str(entry["ticker"]).upper() != ticker:
+        raise ReconstructionInputError(f"Model metadata ticker mismatch for {ticker}/{model_id}.")
+    return entry
+
+
+def _component_identity(manifest: dict[str, Any], metadata: dict[str, Any], component: str,
+                        model_id: str, version: str, *, allow_aapl_exception: bool
+                        ) -> tuple[tuple[str | None, str | None], tuple[str, ...]]:
+    """Resolve exact IDs and versions from manifest mappings or model metadata."""
+    warnings: list[str] = []
+    ids = manifest.get("component_model_ids", {})
+    versions = manifest.get("component_versions", {})
+    if not isinstance(ids, dict) or not isinstance(versions, dict):
+        raise ReconstructionInputError("Artifact component identity mappings must be objects.")
+    metadata_id = metadata.get("model_id", metadata.get("model_identifier"))
+    metadata_version = metadata.get("version", metadata.get("model_version"))
+    declared_id = ids.get(component)
+    declared_version = versions.get(component)
+    if declared_id is not None and metadata_id is not None and str(declared_id) != str(metadata_id):
+        raise ReconstructionInputError(f"Artifact model identifier mappings conflict for {model_id}.")
+    if declared_version is not None and metadata_version is not None and str(declared_version) != str(metadata_version):
+        raise ReconstructionInputError(f"Artifact version mappings conflict for {model_id}.")
+    resolved_id = str(declared_id if declared_id is not None else metadata_id) if (
+        declared_id is not None or metadata_id is not None) else None
+    resolved_version = str(declared_version if declared_version is not None else metadata_version) if (
+        declared_version is not None or metadata_version is not None) else None
+    if resolved_id is None or resolved_version is None:
+        if not allow_aapl_exception:
+            missing = "model identifier" if resolved_id is None else "artifact version"
+            raise ReconstructionInputError(f"Artifact {missing} is unavailable for {model_id}.")
+        if resolved_id is None:
+            warnings.append(f"AAPL legacy exception: component model identifier is not independently recorded for {model_id}.")
+        if resolved_version is None:
+            warnings.append(f"AAPL legacy exception: component version is not independently recorded for {model_id}.")
+    if resolved_id is not None and resolved_id != model_id:
+        raise ReconstructionInputError(f"Artifact model identifier mismatch for {model_id}.")
+    if resolved_version is not None and resolved_version != version:
+        raise ReconstructionInputError(f"Artifact version mismatch for {model_id}.")
+    return (resolved_id, resolved_version), tuple(warnings)
+
+
+def _validation_folds(manifest: dict[str, Any], model_metadata: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Normalize flat or selected-component chronological fold evidence."""
+    flat_folds = manifest.get("outer_folds")
+    evidence = manifest.get("validation_evidence")
+    if evidence is None and model_metadata is not None:
+        evidence = model_metadata.get("validation_evidence")
+    nested_folds = None
+    if evidence is not None:
+        if not isinstance(evidence, dict):
+            raise ReconstructionInputError("Nested validation evidence must be an object.")
+        method = str(evidence.get("method", "")).lower()
+        declared_chronology = (
+            evidence.get("chronological") is True
+            or evidence.get("scheme") == "chronological"
+            or "chronological" in method
+        )
+        if not declared_chronology:
+            raise ReconstructionInputError("Nested validation evidence must explicitly declare chronological ordering.")
+        nested_folds = evidence.get("outer_folds", evidence.get("folds"))
+
+    def normalize(folds):
+        if not isinstance(folds, list) or not folds:
+            raise ReconstructionInputError("Artifact validation fold cutoff evidence is missing.")
+        normalized: list[dict[str, date]] = []
+        for fold in folds:
+            if not isinstance(fold, dict):
+                raise ReconstructionInputError("Artifact validation fold metadata is malformed.")
+            date_range = fold.get("validation_range", fold.get("validation_target_range",
+                         fold.get("target_range", fold.get("validation", fold))))
+            if not isinstance(date_range, dict):
+                raise ReconstructionInputError("Artifact validation fold date range is malformed.")
+            start = date_range.get("start", date_range.get("start_date",
+                            date_range.get("target_start", date_range.get(
+                                "validation_start", date_range.get("validation_target_start")))))
+            end = date_range.get("end", date_range.get("end_date",
+                          date_range.get("target_end", date_range.get(
+                              "validation_end", date_range.get("validation_target_end")))))
+            if start is None or end is None:
+                raise ReconstructionInputError("Artifact validation fold dates are missing.")
+            normalized.append({"start": _date(start, "validation fold start"),
+                               "end": _date(end, "validation fold end")})
+        return normalized
+
+    flat_normalized = normalize(flat_folds) if flat_folds is not None else None
+    nested_normalized = normalize(nested_folds) if nested_folds is not None else None
+    if flat_normalized is not None and nested_normalized is not None and flat_normalized != nested_normalized:
+        raise ReconstructionInputError("Flat and nested validation fold evidence conflicts.")
+    normalized = flat_normalized or nested_normalized
+    if normalized is None:
+        raise ReconstructionInputError("Artifact validation fold cutoff evidence is missing.")
+    return normalized
+
+
 def _runtime_environment() -> dict[str, str]:
     """Return library versions that affect loading and scoring frozen models."""
     package_names = {
@@ -139,23 +302,29 @@ def _runtime_environment() -> dict[str, str]:
     return {"python": sys.version.split()[0], **versions}
 
 
-def _verify_artifact_environment(manifest: dict[str, Any], ticker: str, model_id: str) -> None:
-    """Block artifact loading unless its complete recorded runtime matches."""
+def _verify_artifact_environment(manifest: dict[str, Any], ticker: str, model_id: str,
+                                *, allow_missing_numpy_scipy: bool = False) -> tuple[str, ...]:
+    """Block runtime mismatches; only the gated AAPL exception permits two absent versions."""
     recorded = manifest.get("environment")
     required = _runtime_environment()
     if not isinstance(recorded, dict):
         raise ReconstructionInputError(f"Artifact runtime compatibility metadata is missing for {ticker}/{model_id}.")
     missing = sorted(set(required) - set(recorded))
-    if missing:
+    permitted_missing = {"numpy", "scipy"} if allow_missing_numpy_scipy and ticker == "AAPL" else set()
+    blocked_missing = sorted(set(missing) - permitted_missing)
+    if blocked_missing:
         raise ReconstructionInputError(
-            f"Artifact runtime compatibility metadata lacks {', '.join(missing)} for {ticker}/{model_id}."
+            f"Artifact runtime compatibility metadata lacks {', '.join(blocked_missing)} for {ticker}/{model_id}."
         )
     mismatches = [f"{name}: artifact={recorded[name]}, current={version}"
-                  for name, version in required.items() if str(recorded[name]) != version]
+                  for name, version in required.items() if name in recorded and str(recorded[name]) != version]
     if mismatches:
         raise ReconstructionInputError(
             f"Artifact runtime is incompatible for {ticker}/{model_id} ({'; '.join(mismatches)})."
         )
+    if missing:
+        return ("AAPL legacy exception: historical NumPy/SciPy versions are unavailable and were not verified.",)
+    return ()
 
 
 def load_model_artifact(
@@ -191,7 +360,6 @@ def load_model_artifact(
     try:
         manifest_path = Path(artifact_config["manifest_path"])
         expected_manifest_sha = str(artifact_config["manifest_sha256"]).lower()
-        artifact_path = Path(artifact_config["artifact_path"])
         expected_sha = str(artifact_config["sha256"]).lower()
         component_name = str(artifact_config["component"])
         expected_family = str(artifact_config["family"])
@@ -199,8 +367,6 @@ def load_model_artifact(
         raise ReconstructionInputError(f"Artifact entry is incomplete for {ticker}/{model_id}.") from error
     if not manifest_path.is_absolute():
         manifest_path = root / manifest_path
-    if not artifact_path.is_absolute():
-        artifact_path = root / artifact_path
     if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
         raise ReconstructionInputError(f"Configured artifact checksum is invalid for {ticker}/{model_id}.")
     if not re.fullmatch(r"[0-9a-f]{64}", expected_manifest_sha):
@@ -219,6 +385,8 @@ def load_model_artifact(
         raise ReconstructionInputError(f"Artifact manifest must be an object for {ticker}/{model_id}.")
     if str(manifest.get("ticker", "")).upper() != ticker:
         raise ReconstructionInputError(f"Artifact ticker does not match configured ticker {ticker}.")
+    _normalize_training_cutoff(manifest)
+    _validate_declared_component(manifest, component_name)
     supplementary_sha: str | None = None
     supplementary_path_value = artifact_config.get("supplementary_manifest_path")
     supplementary_sha_value = artifact_config.get("supplementary_manifest_sha256")
@@ -273,28 +441,82 @@ def load_model_artifact(
                 raise ReconstructionInputError(
                     f"Supplementary manifest {key} does not bind to the original artifact manifest for {ticker}/{model_id}."
                 )
-        for key in ("component_model_ids", "component_versions"):
+        for key in ("component_model_ids", "component_versions", "model_metadata"):
             additions = supplementary.get(key)
+            if additions is None:
+                continue
             if not isinstance(additions, dict):
-                raise ReconstructionInputError(f"Supplementary manifest {key} is missing for {ticker}/{model_id}.")
+                raise ReconstructionInputError(f"Supplementary manifest {key} must be an object for {ticker}/{model_id}.")
             existing = manifest.get(key)
             if existing is not None and existing != additions:
                 raise ReconstructionInputError(f"Supplementary manifest {key} conflicts with the original manifest.")
             manifest[key] = additions
         additions = supplementary.get("environment")
-        if not isinstance(additions, dict):
-            raise ReconstructionInputError(f"Supplementary manifest environment is missing for {ticker}/{model_id}.")
-        environment = manifest.setdefault("environment", {})
-        if not isinstance(environment, dict) or any(
-            key in environment and str(environment[key]) != str(value) for key, value in additions.items()
-        ):
-            raise ReconstructionInputError(f"Supplementary manifest environment conflicts with original metadata.")
-        environment.update(additions)
+        if additions is not None:
+            if not isinstance(additions, dict):
+                raise ReconstructionInputError(f"Supplementary manifest environment must be an object for {ticker}/{model_id}.")
+            environment = manifest.setdefault("environment", {})
+            if not isinstance(environment, dict) or any(
+                key in environment and str(environment[key]) != str(value) for key, value in additions.items()
+            ):
+                raise ReconstructionInputError(f"Supplementary manifest environment conflicts with original metadata.")
+            environment.update(additions)
         if supplementary.get("source_revision"):
             if manifest.get("source_revision") and manifest["source_revision"] != supplementary["source_revision"]:
                 raise ReconstructionInputError(f"Supplementary manifest source revision conflicts with original metadata.")
             manifest["source_revision"] = supplementary["source_revision"]
-    _verify_artifact_environment(manifest, ticker, model_id)
+    try:
+        configured_model_id = str(artifact_config["model_id"]).strip()
+        configured_version = str(artifact_config["version"]).strip()
+    except (KeyError, TypeError) as error:
+        raise ReconstructionInputError(f"Exact artifact model ID and version are required for {ticker}/{model_id}.") from error
+    if configured_model_id != model_id:
+        raise ReconstructionInputError(f"Configured artifact model identifier mismatch for {ticker}/{model_id}.")
+    if configured_version != str(version):
+        raise ReconstructionInputError(f"Configured artifact version mismatch for {ticker}/{model_id}.")
+    model_metadata = _model_metadata(manifest, ticker, component_name, model_id)
+    exception_flag = artifact_config.get("enable_aapl_legacy_metadata_exception") is True
+    allow_aapl_exception = (
+        AAPL_LEGACY_METADATA_EXCEPTION_ENABLED and ticker == "AAPL" and exception_flag
+    )
+    runtime_warnings = _verify_artifact_environment(
+        manifest, ticker, model_id, allow_missing_numpy_scipy=allow_aapl_exception,
+    )
+    resolved_identity, identity_warnings = _component_identity(
+        manifest, model_metadata, component_name, model_id, version,
+        allow_aapl_exception=allow_aapl_exception,
+    )
+    reference_from_config = artifact_config.get("artifact_path", artifact_config.get("artifact_reference"))
+    reference_from_metadata = model_metadata.get("artifact_reference", model_metadata.get("artifact_path"))
+    if isinstance(reference_from_metadata, dict):
+        metadata_reference_sha = reference_from_metadata.get("sha256")
+        reference_from_metadata = reference_from_metadata.get("path")
+    else:
+        metadata_reference_sha = model_metadata.get("artifact_sha256")
+    if not reference_from_config and not reference_from_metadata:
+        raise ReconstructionInputError(f"Artifact reference is missing for {ticker}/{model_id}.")
+    if reference_from_config:
+        configured_artifact_path = Path(reference_from_config)
+        if not configured_artifact_path.is_absolute():
+            configured_artifact_path = root / configured_artifact_path
+    else:
+        configured_artifact_path = None
+    if reference_from_metadata:
+        metadata_artifact_path = Path(str(reference_from_metadata))
+        if not metadata_artifact_path.is_absolute():
+            metadata_artifact_path = manifest_path.parent / metadata_artifact_path
+    else:
+        metadata_artifact_path = None
+    if configured_artifact_path is not None and metadata_artifact_path is not None:
+        if configured_artifact_path.resolve() != metadata_artifact_path.resolve():
+            raise ReconstructionInputError(f"Artifact reference conflicts for {ticker}/{model_id}.")
+    artifact_path = configured_artifact_path or metadata_artifact_path
+    if metadata_reference_sha is not None and str(metadata_reference_sha).lower() != expected_sha:
+        raise ReconstructionInputError(f"Model metadata artifact checksum mismatch for {ticker}/{model_id}.")
+    if model_metadata.get("family") is not None and str(model_metadata["family"]) != expected_family:
+        raise ReconstructionInputError(f"Model metadata family mismatch for {ticker}/{model_id}.")
+    if model_metadata.get("threshold") is not None and float(model_metadata["threshold"]) != threshold:
+        raise ReconstructionInputError(f"Model metadata threshold mismatch for {ticker}/{model_id}.")
     try:
         artifact_bytes = artifact_path.read_bytes()
     except OSError as error:
@@ -340,11 +562,7 @@ def load_model_artifact(
     if latest_target >= cutoff:
         raise ReconstructionInputError(f"Artifact training outcome reaches its exclusive cutoff for {ticker}/{model_id}.")
     try:
-        component_model_id = str(manifest["component_model_ids"][component_name]).strip()
-        configured_model_id = str(artifact_config["model_id"]).strip()
-        component_versions = manifest["component_versions"]
-        manifest_version = str(component_versions[component_name]).strip()
-        configured_artifact_version = str(artifact_config["version"]).strip()
+        component_model_id, manifest_version = resolved_identity
         manifest_training_rows = int(manifest["training_rows"])
         frozen_training_rows = int(frozen["training_rows"])
         frozen_latest_target = _date(frozen["latest_training_target"], "frozen latest_training_target")
@@ -352,9 +570,9 @@ def load_model_artifact(
         raise ReconstructionInputError(
             f"Artifact component identity, version, or final-fit provenance metadata is missing for {ticker}/{model_id}."
         ) from error
-    if component_model_id != model_id or configured_model_id != model_id:
+    if component_model_id is not None and component_model_id != model_id:
         raise ReconstructionInputError(f"Artifact model identifier mismatch for {ticker}/{model_id}.")
-    if not manifest_version or manifest_version != str(version) or configured_artifact_version != str(version):
+    if manifest_version is not None and manifest_version != str(version):
         raise ReconstructionInputError(f"Artifact version mismatch for {ticker}/{model_id}.")
     if manifest_training_rows <= 0 or frozen_training_rows != manifest_training_rows:
         raise ReconstructionInputError(f"Artifact training row count mismatch for {ticker}/{model_id}.")
@@ -362,23 +580,17 @@ def load_model_artifact(
         raise ReconstructionInputError(f"Artifact latest training target mismatch for {ticker}/{model_id}.")
     # The manifest's outer validation folds are evidence that model selection
     # did not score outcomes at or after the exclusive training cutoff.
-    folds = manifest.get("outer_folds")
-    if not isinstance(folds, list) or not folds:
-        raise ReconstructionInputError(f"Artifact validation fold cutoff evidence is missing for {ticker}/{model_id}.")
+    folds = _validation_folds(manifest, model_metadata)
+    previous_end: date | None = None
     for fold in folds:
-        if not isinstance(fold, dict):
-            raise ReconstructionInputError(f"Artifact validation fold metadata is malformed for {ticker}/{model_id}.")
-        try:
-            fold_start = _date(fold["start"], "validation fold start")
-            fold_end = _date(fold["end"], "validation fold end")
-        except KeyError as error:
-            raise ReconstructionInputError(
-                f"Artifact validation fold dates are missing for {ticker}/{model_id}."
-            ) from error
+        fold_start, fold_end = fold["start"], fold["end"]
         if fold_start > fold_end or fold_end >= cutoff:
             raise ReconstructionInputError(
                 f"Artifact validation fold reaches or passes its exclusive outcome cutoff for {ticker}/{model_id}."
             )
+        if previous_end is not None and fold_start <= previous_end:
+            raise ReconstructionInputError(f"Artifact validation folds are not strictly chronological for {ticker}/{model_id}.")
+        previous_end = fold_end
     training_snapshot = str(manifest.get("snapshot_id", "")).strip()
     if not training_snapshot:
         raise ReconstructionInputError(f"Artifact training snapshot ID is missing for {ticker}/{model_id}.")
@@ -397,6 +609,7 @@ def load_model_artifact(
         artifact_sha256=observed_sha,
         manifest_sha256=expected_manifest_sha,
         supplementary_manifest_sha256=supplementary_sha,
+        compatibility_warnings=runtime_warnings + identity_warnings,
         model=model,
         manifest=manifest,
     )
@@ -570,6 +783,7 @@ def validate_reconstruction_inputs(cache_path: str | Path, config_path: str | Pa
         artifacts = _configured_artifacts(config, config_file.parent)
         for ticker, models in artifacts.items():
             for model_id, artifact in models.items():
+                warnings.extend(artifact.compatibility_warnings)
                 if not artifact.manifest.get("source_revision"):
                     warnings.append(
                         f"Artifact source revision is unavailable for {ticker}/{model_id}; verify it with the artifact owner."
@@ -759,9 +973,14 @@ def reconstruct_predictions(cache_path: str | Path, config_path: str | Path
     manifest = {
         "evaluation_kind": config["evaluation_kind"],
         "run_id": config["run_id"],
+        "run_label": config.get("run_label", ""),
+        "historical_window_status": config.get("historical_window_status", "unspecified"),
+        "official_evaluation_authorized": config.get("official_evaluation_authorized") is True,
         "data_snapshot_reference": config["data_snapshot_reference"],
         "cache_sha256": report.cache_sha256,
         "evaluation_snapshot_ids": report.snapshot_ids,
+        "snapshot_as_of": config.get("snapshot_as_of"),
+        "data_cutoff_at": config.get("data_cutoff_at"),
         "final_run_reference_at": config.get("final_run_reference_at"),
         "evaluation_sessions": report.evaluation_sessions,
         "prediction_source": RECONSTRUCTION_SOURCE,
@@ -778,6 +997,7 @@ def reconstruct_predictions(cache_path: str | Path, config_path: str | Path
                     "sha256": artifact.artifact_sha256,
                     "manifest_sha256": artifact.manifest_sha256,
                     "supplementary_manifest_sha256": artifact.supplementary_manifest_sha256,
+                    "compatibility_warnings": artifact.compatibility_warnings,
                     "training_cutoff_exclusive": artifact.training_cutoff.isoformat(),
                     "latest_training_target": artifact.latest_training_target.isoformat(),
                     "training_snapshot_id": artifact.training_snapshot_id,
