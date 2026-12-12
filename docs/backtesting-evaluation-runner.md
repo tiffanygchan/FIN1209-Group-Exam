@@ -160,8 +160,10 @@ The JSON file supplies at minimum:
   `data_snapshot_reference`;
 - `starting_capital`, `allocations`, `transaction_cost_rate`, `slippage_rate`,
   and `confidence_band`;
-- exact `primary_model` / `comparison_model` IDs, `model_versions`, and
-  `model_thresholds` keyed first by ticker then exact model ID;
+- exact `primary_model` / `comparison_model` IDs, per-ticker versions in
+  `model_versions_by_ticker` (or the legacy flat `model_versions` mapping for
+  older configurations), and `model_thresholds` keyed first by ticker then
+  exact model ID;
 - `expected_periods_by_source`, each with `start_date`, `end_date`, and
   `session_count` (historical must equal the rolling last-21 window; live is
   separately approved/configured);
@@ -178,16 +180,22 @@ not guessed.
 
 ### Model version configuration
 
-The `model_versions` mapping supports two formats:
+The runner supports three version mapping formats:
 
-- A single exact version string per model ID, when all tickers
+- Legacy `model_versions`: model ID to one version string, when all tickers
   share the same approved model version.
-- A nested mapping keyed first by exact model ID and then by
-  ticker, when approved artifact versions differ across tickers.
+- `model_versions`: model ID to a nested ticker-to-version map, for
+  ticker-specific versions.
+- `model_versions_by_ticker`: ticker to a nested model-ID-to-version map,
+  also for ticker-specific versions.
 
-For ticker-specific mappings, each supplied prediction must
-match the configured version for its exact model and ticker.
-Missing or mismatched versions fail validation.
+When `model_versions_by_ticker` is supplied, it is authoritative. The runner
+does not fall back to `model_versions` for a missing ticker/model pair. When
+only nested `model_versions` is supplied, the runner likewise requires the
+exact model/ticker pair and does not substitute another ticker's version. Every
+prediction must match the configured exact model and ticker version; missing or
+mismatched versions fail validation. The reproducibility manifest records the
+provided mapping forms.
 
 All version values must come from approved frozen artifacts.
 This compatibility support does not change trained models,

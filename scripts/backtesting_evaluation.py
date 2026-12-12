@@ -37,6 +37,8 @@ from quantsight.sessions import NEW_YORK, completed_sessions, sessions
 
 
 KNOWN_SOURCES = (REPLAY_SOURCE, LIVE_SOURCE)
+PROVISIONAL_KIND = "provisional_retrospective"
+PROVISIONAL_LABEL = "PROVISIONAL - NOT OFFICIAL RESULTS"
 REQUIRED_CACHE_COLUMNS = {
     "bars": {"symbol", "session", "open", "high", "low", "close", "volume", "fetched_at"},
     "coverage": {"symbol", "session", "checked_at"},
@@ -115,7 +117,7 @@ def _load_config(path: Path) -> dict[str, Any]:
     required = {
         "evaluation_kind", "run_id", "run_label", "configuration_version",
         "starting_capital", "allocations", "transaction_cost_rate", "slippage_rate",
-        "confidence_band", "primary_model", "comparison_model", "model_versions",
+        "confidence_band", "primary_model", "comparison_model",
         "model_thresholds", "expected_periods_by_source", "snapshot_start", "snapshot_end",
         "snapshot_as_of", "data_cutoff_at", "approved_cache_sha256", "expected_snapshot_ids",
         "data_snapshot_reference",
@@ -123,15 +125,46 @@ def _load_config(path: Path) -> dict[str, Any]:
     missing = sorted(required - set(config))
     if missing:
         raise EvaluationInputError(f"Configuration is missing required values: {', '.join(missing)}")
-    if config["evaluation_kind"] not in {"official", "synthetic_test"}:
-        raise EvaluationInputError("evaluation_kind must be 'official' or 'synthetic_test'.")
+    flat_versions = config.get("model_versions", {})
+    ticker_versions = config.get("model_versions_by_ticker")
+    if not isinstance(flat_versions, dict):
+        raise EvaluationInputError("model_versions must be an object when supplied.")
+    if ticker_versions is not None and not isinstance(ticker_versions, dict):
+        raise EvaluationInputError("model_versions_by_ticker must be an object when supplied.")
+    if not flat_versions and ticker_versions is None:
+        raise EvaluationInputError("Configure model_versions or model_versions_by_ticker.")
+    if config["evaluation_kind"] not in {"official", "synthetic_test", PROVISIONAL_KIND}:
+        raise EvaluationInputError("Unsupported evaluation_kind.")
+    if config["evaluation_kind"] == PROVISIONAL_KIND:
+        if config.get("official_evaluation_authorized") is not False:
+            raise EvaluationInputError("Provisional configuration must explicitly deny official authorization.")
+        if not str(config["run_label"]).startswith(PROVISIONAL_LABEL):
+            raise EvaluationInputError("Provisional run_label must start with PROVISIONAL - NOT OFFICIAL RESULTS.")
+        if not all(isinstance(config.get(k), str) and config[k].strip()
+                   for k in ("run_id", "configuration_version")):
+            raise EvaluationInputError("Provisional run requires a distinct run ID and configuration version.")
+        if not isinstance(config["expected_periods_by_source"], dict) or set(config["expected_periods_by_source"]) != {REPLAY_SOURCE}:
+            raise EvaluationInputError("Provisional evaluation allows historical_reconstruction only.")
+        limitations = config.get("provenance_limitations")
+        if not isinstance(limitations, list) or not limitations or not all(
+            isinstance(item, str) and item.strip() for item in limitations
+        ):
+            raise EvaluationInputError("Provisional evaluation requires explicit provenance limitations.")
+        artifacts = config.get("model_artifacts_by_ticker", {})
+        if not isinstance(artifacts, dict) or any(
+            not isinstance(models, dict) or any(
+                not isinstance(entry, dict) or entry.get("enable_aapl_legacy_metadata_exception", False) is not False
+                for entry in models.values()
+            ) for models in artifacts.values()
+        ):
+            raise EvaluationInputError("Provisional config cannot enable legacy artifact exceptions.")
     if not config["primary_model"] or not config["comparison_model"] or config["primary_model"] == config["comparison_model"]:
         raise EvaluationInputError("Configure distinct, exact primary and comparison model identifiers.")
     if config["evaluation_kind"] == "synthetic_test" and "synthetic" not in str(config["run_label"]).lower():
         raise EvaluationInputError("Synthetic configurations must clearly include 'SYNTHETIC' in run_label.")
     if not str(config["data_snapshot_reference"]).strip():
         raise EvaluationInputError("data_snapshot_reference must identify the frozen input snapshot.")
-    if config["evaluation_kind"] == "official":
+    if config["evaluation_kind"] in {"official", PROVISIONAL_KIND}:
         config["final_run_reference_at"] = config.get("final_run_reference_at")
         if not config["final_run_reference_at"]:
             raise EvaluationInputError("Official configuration requires final_run_reference_at.")
@@ -167,7 +200,7 @@ def _load_config(path: Path) -> dict[str, Any]:
         raise EvaluationInputError(f"Invalid source-specific evaluation period: {error}") from error
     if not config["expected_periods_by_source"]:
         raise EvaluationInputError("Configure at least one source-specific evaluation period.")
-    if config["evaluation_kind"] == "official":
+    if config["evaluation_kind"] in {"official", PROVISIONAL_KIND}:
         if REPLAY_SOURCE not in config["expected_periods_by_source"]:
             raise EvaluationInputError("Official configuration requires a historical_reconstruction period.")
         try:
@@ -455,9 +488,7 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
             ticker, model = str(row.ticker), str(row.model)
             if ticker in snapshot_ids and str(row.snapshot_id) != snapshot_ids[ticker]:
                 errors.append(f"prediction snapshot ID mismatch for {ticker} {row.target_date}")
-            declared_version = config["model_versions"].get(model)
-            if isinstance(declared_version, dict):
-                declared_version = declared_version.get(ticker)
+            declared_version = _configured_model_version(config, ticker, model)
             if (
                 not isinstance(declared_version, str)
                 or not declared_version.strip()
@@ -558,7 +589,11 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
                     if bar is not None and _bar_problem(bar):
                         warnings.append(f"invalid required evaluation price for {ticker} {target}: {_bar_problem(bar)}")
 
-    counts = _coverage_counts(frame, config)
+    # Do not trust coverage flags supplied by the provisional prediction export.
+    counts = _coverage_counts(
+        frame.drop(columns=["timing_eligible", "scoring_eligible"], errors="ignore")
+        if config["evaluation_kind"] == PROVISIONAL_KIND else frame, config,
+    )
     for (model, source), row_counts in counts.items():
         if row_counts["missing"]:
             warnings.append(f"{model}/{source} is missing {row_counts['missing']} expected predictions")
@@ -571,6 +606,23 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
     )
     errors.extend(accuracy_errors)
     warnings.extend(accuracy_warnings)
+    if config["evaluation_kind"] == PROVISIONAL_KIND:
+        if len(frame) != 210 or any(
+            row["expected"] != 105 or row["supplied"] != 105
+            or row["eligible"] != 105 or row["scored"] != 105
+            for row in counts.values()
+        ) or not frame._scoring_ok.all():
+            errors.append("Provisional evaluation requires all 210 eligible, scored predictions.")
+        if actual_outcome_status != "matched" or outcome_checked_count != 210:
+            errors.append("Provisional evaluation requires 210 independently verified market outcomes.")
+        if accuracy_status != "matched" or accuracy_matched != 210:
+            errors.append("Provisional evaluation requires all 210 historical accuracy reference matches.")
+        if threshold_unavailable_count or frame.threshold.isna().any() or frame.probability_up.isna().any():
+            errors.append("Provisional evaluation requires recorded probabilities and thresholds for every row.")
+        if not frame.predicted_up.eq(frame.probability_up.gt(pd.to_numeric(frame.threshold, errors="coerce"))).all():
+            errors.append("Provisional prediction direction conflicts with its recorded probability and threshold.")
+        if warnings:
+            errors.append("Provisional evaluation requires a warning-free readiness report.")
     ticker_counts = {ticker: int(frame.ticker.eq(ticker).sum()) for ticker in sorted(ticker_set)}
     versions = {
         model: tuple(sorted(frame.loc[frame.model.eq(model), "model_version"].dropna().astype(str).unique()))
@@ -596,6 +648,26 @@ def validate_files(cache_path: str | Path, prediction_path: str | Path,
         final_run_reference_at=config.get("final_run_reference_at"),
         configured_model_thresholds=config.get("model_thresholds", {}),
     )
+
+
+def _configured_model_version(config: dict[str, Any], ticker: str, model: str) -> Any:
+    """Resolve the exact model/ticker artifact version without silent fallback.
+
+    `model_versions_by_ticker` (ticker -> model -> version) is authoritative
+    when supplied. Otherwise, `model_versions` supports the legacy flat
+    model -> version form and the newer model -> ticker -> version form.
+    Missing entries in either nested form never fall back to another mapping.
+    """
+    ticker_versions = config.get("model_versions_by_ticker")
+    if ticker_versions is not None:
+        model_versions = ticker_versions.get(ticker)
+        if not isinstance(model_versions, dict):
+            return None
+        return model_versions.get(model)
+    configured_version = config.get("model_versions", {}).get(model)
+    if isinstance(configured_version, dict):
+        return configured_version.get(ticker)
+    return configured_version
 
 
 def _profitability_config(config: dict[str, Any], source: str, revision: str,
@@ -719,19 +791,30 @@ def _combine_results(results: list[ProfitabilityResult], coverage: dict[tuple[st
 
 def run_files(cache_path: str | Path, prediction_path: str | Path, config_path: str | Path,
               output_dir: str | Path, *, official_authorized: bool = False,
+              provisional_authorized: bool = False,
               historical_accuracy_reference_path: str | Path | None = None) -> ProfitabilityResult:
     """Run the existing calculator and write separate, checksummed result files."""
     cache, prediction_file, config_file, output = map(Path, (cache_path, prediction_path, config_path, output_dir))
     config = _load_config(config_file)
     if output.exists():
         raise EvaluationInputError(f"Output directory already exists; refusing to overwrite: {output}")
-    if config["evaluation_kind"] == "official":
+    if provisional_authorized and config["evaluation_kind"] != PROVISIONAL_KIND:
+        raise EvaluationInputError("Provisional confirmation requires a provisional configuration.")
+    if config["evaluation_kind"] == PROVISIONAL_KIND:
+        if not provisional_authorized or official_authorized:
+            raise EvaluationInputError("Provisional execution requires its own confirmation, never official confirmation.")
+        if not output.name.lower().startswith("provisional-") or any(
+            part.lower() == "official" or part.lower().startswith(("official-", "synthetic-", "backtesting-dry-run"))
+            for part in output.parts
+        ):
+            raise EvaluationInputError("Provisional outputs need a separate provisional- directory.")
+    elif config["evaluation_kind"] == "official":
         if config.get("official_evaluation_authorized") is not True or not official_authorized:
             raise EvaluationInputError(
                 "Official execution requires separate approval in the frozen config and an explicit CLI confirmation."
             )
         if any("synthetic" in part.lower() or "backtesting-dry-run" in part.lower()
-               for part in output.parts):
+               or part.lower().startswith("provisional-") for part in output.parts):
             raise EvaluationInputError("Official outputs cannot be written into the synthetic dry-run folder.")
     elif ("official" in {part.lower() for part in output.parts}
           or not ("synthetic" in output.name.lower() or "dry-run" in output.name.lower())):
@@ -755,6 +838,8 @@ def run_files(cache_path: str | Path, prediction_path: str | Path, config_path: 
     revision, dirty = _git_revision()
     if config["evaluation_kind"] == "official" and dirty:
         raise EvaluationInputError("Official evaluation requires a clean, committed source revision.")
+    if config["evaluation_kind"] == PROVISIONAL_KIND and (dirty or revision == "unavailable"):
+        raise EvaluationInputError("Provisional evaluation requires a clean, committed source revision.")
     snapshots: dict[str, MarketSnapshot] = {}
     snapshot_start, snapshot_end = date.fromisoformat(config["snapshot_start"]), date.fromisoformat(config["snapshot_end"])
     snapshot_as_of = datetime.fromisoformat(config["snapshot_as_of"])
@@ -791,6 +876,8 @@ def run_files(cache_path: str | Path, prediction_path: str | Path, config_path: 
             group_result.summary["role"] = "primary" if model == config["primary_model"] else "comparison"
             results.append(group_result)
     combined = _combine_results(results, report.coverage_by_model_source, config, frame, gross_metrics)
+    if config["evaluation_kind"] == PROVISIONAL_KIND and not combined.complete:
+        raise EvaluationInputError("Incomplete provisional financial calculation; no results published.")
     current_hashes = {
         "market_cache": _sha256(cache), "predictions": _sha256(prediction_file),
         "configuration": _sha256(config_file),
@@ -811,6 +898,12 @@ def run_files(cache_path: str | Path, prediction_path: str | Path, config_path: 
         "low_confidence.csv": combined.low_confidence,
     }
     for filename, table in frames.items():
+        if config["evaluation_kind"] == PROVISIONAL_KIND:
+            table = table.assign(
+                evaluation_kind=PROVISIONAL_KIND,
+                run_label=config["run_label"],
+                official_evaluation_authorized=False,
+            )
         table.to_csv(output / filename, index=False)
     manifest = {
         "evaluation_kind": config["evaluation_kind"], "run_id": config["run_id"],
@@ -826,7 +919,8 @@ def run_files(cache_path: str | Path, prediction_path: str | Path, config_path: 
         "models": {
             "primary": config["primary_model"],
             "comparison": config["comparison_model"],
-            "versions": config["model_versions"],
+            "versions": config.get("model_versions", {}),
+            "versions_by_ticker": config.get("model_versions_by_ticker"),
             "thresholds_by_ticker": config["model_thresholds"],
         },
         "expected_periods_by_source": config["expected_periods_by_source"],
@@ -842,6 +936,16 @@ def run_files(cache_path: str | Path, prediction_path: str | Path, config_path: 
         "threshold_unavailable_count": report.threshold_unavailable_count,
         "incomplete_reasons": combined.incomplete_reasons,
     }
+    if config["evaluation_kind"] == PROVISIONAL_KIND:
+        manifest.update({
+            "official_evaluation_authorized": False,
+            "provenance_limitations": config["provenance_limitations"],
+            "model_artifacts_reloaded": False,
+            "historical_vintages_verified": False,
+            "snapshot_as_of": config["snapshot_as_of"],
+            "data_cutoff_at": config["data_cutoff_at"],
+            "data_retrieved_at": config.get("data_retrieved_at"),
+        })
     (output / "reproducibility_manifest.json").write_text(
         json.dumps(manifest, indent=2, default=str) + "\n", encoding="utf-8",
     )
@@ -863,6 +967,10 @@ def _parser() -> argparse.ArgumentParser:
         "--confirm-official-evaluation", action="store_true",
         help="Explicit second confirmation, required in addition to authorized official config.",
     )
+    parser.add_argument(
+        "--confirm-provisional-retrospective", action="store_true",
+        help="Explicit confirmation for non-official historical calculations only.",
+    )
     return parser
 
 
@@ -879,6 +987,7 @@ def main(argv: list[str] | None = None) -> int:
         result = run_files(
             args.cache, args.predictions, args.config, args.output_dir,
             official_authorized=args.confirm_official_evaluation,
+            provisional_authorized=args.confirm_provisional_retrospective,
             historical_accuracy_reference_path=args.historical_accuracy_reference,
         )
         print(f"Wrote {len(result.summary)} model/source scorecard rows to {args.output_dir}")
