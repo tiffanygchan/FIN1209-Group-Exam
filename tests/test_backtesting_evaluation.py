@@ -790,3 +790,133 @@ def test_ticker_specific_model_versions(tmp_path, case):
             "model version mismatch" in error
             for error in report.errors
         )
+
+
+def _provisional_inputs(tmp_path):
+    """A complete artificial 21-session five-stock grid for mode testing only."""
+    tickers = ("AAPL", "MSFT", "NVDA", "AMZN", "TSLA")
+    window = runner._last21_completed_sessions(SNAPSHOT_AS_OF)
+    origin = sessions(window[0] - timedelta(days=10), window[0]).index[-2]
+    days = (origin, *window)
+    cache = tmp_path / "market.sqlite"
+    _create_cache(cache)
+    with sqlite3.connect(cache) as connection:
+        connection.execute("DELETE FROM bars")
+        connection.execute("DELETE FROM coverage")
+        for ticker in (*tickers, "SPY"):
+            for idx, day in enumerate(days):
+                close = 100.0 + idx
+                connection.execute(
+                    "INSERT INTO bars VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (ticker, day.isoformat(), close - 0.5, close + 1, close - 1,
+                     close, 1000, SNAPSHOT_AS_OF.isoformat()),
+                )
+                connection.execute(
+                    "INSERT INTO coverage VALUES (?, ?, ?)",
+                    (ticker, day.isoformat(), SNAPSHOT_AS_OF.isoformat()),
+                )
+        ids = {ticker: _snapshot(connection, ticker, (ticker, "SPY"), days,
+                                 origin, window[-1], SNAPSHOT_AS_OF, None).snapshot_id
+               for ticker in tickers}
+    config = _config(cache, ids)
+    config.update(
+        evaluation_kind=runner.PROVISIONAL_KIND,
+        run_label=runner.PROVISIONAL_LABEL + " - synthetic test fixture",
+        run_id="provisional-test",
+        configuration_version="provisional-test-v1",
+        official_evaluation_authorized=False,
+        provenance_limitations=["Artificial fixture tests the mode; not a real-data result."],
+        starting_capital=10000,
+        allocations={ticker: 2000 for ticker in tickers},
+        model_thresholds={ticker: {model: 0.55 for model in MODELS} for ticker in tickers},
+        snapshot_start=origin.isoformat(),
+        snapshot_end=window[-1].isoformat(),
+        expected_periods_by_source={"historical_reconstruction": {
+            "start_date": window[0].isoformat(), "end_date": window[-1].isoformat(),
+            "session_count": 21,
+        }},
+    )
+    # Calculate the hash only after SQLite's write transaction has closed.
+    config["approved_cache_sha256"] = hashlib.sha256(cache.read_bytes()).hexdigest()
+    rows = pd.DataFrame([
+        {"ticker": ticker, "origin_date": previous.isoformat(), "target_date": target.isoformat(),
+         "model": model, "predicted_up": True, "probability_up": 0.60,
+         "threshold": 0.55, "actual_up": True, "correct": True,
+         "source_type": "historical_reconstruction", "issued_at": "",
+         "fit_cutoff": date(2025, 10, 31).isoformat(),
+         "selection_cutoff": date(2025, 10, 31).isoformat(),
+         "snapshot_id": ids[ticker], "model_version": f"{model}-version-1",
+         "policy": "synthetic-fixture-only"}
+        for ticker in tickers for previous, target in zip(days, days[1:]) for model in MODELS
+    ])
+    prediction = tmp_path / "predictions.csv"
+    reference = tmp_path / "reference.csv"
+    config_path = tmp_path / "config.json"
+    rows.to_csv(prediction, index=False)
+    rows.to_csv(reference, index=False)
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    return cache, prediction, config_path, reference
+
+
+def test_provisional_separate_mode_requires_confirmation_and_labels_outputs(tmp_path, monkeypatch):
+    cache, prediction, config, reference = _provisional_inputs(tmp_path)
+    output = tmp_path / "provisional-result"
+    monkeypatch.setattr(runner, "_git_revision", lambda: ("a" * 40, False))
+    with pytest.raises(runner.EvaluationInputError, match="own confirmation"):
+        runner.run_files(cache, prediction, config, output,
+                         historical_accuracy_reference_path=reference)
+    assert not output.exists()
+    with pytest.raises(runner.EvaluationInputError, match="never official confirmation"):
+        runner.run_files(cache, prediction, config, output, provisional_authorized=True,
+                         official_authorized=True, historical_accuracy_reference_path=reference)
+    with pytest.raises(runner.EvaluationInputError, match="separate provisional-"):
+        runner.run_files(cache, prediction, config, tmp_path / "official-result",
+                         provisional_authorized=True, historical_accuracy_reference_path=reference)
+    report = runner.validate_files(cache, prediction, config, reference)
+    assert report.ready, report.errors
+    result = runner.run_files(cache, prediction, config, output,
+                              provisional_authorized=True, historical_accuracy_reference_path=reference)
+    assert result.complete
+    assert len(result.summary) == 2
+    manifest = json.loads((output / "reproducibility_manifest.json").read_text())
+    assert manifest["evaluation_kind"] == runner.PROVISIONAL_KIND
+    assert manifest["official_evaluation_authorized"] is False
+    assert manifest["historical_accuracy_reference_matched_count"] == 210
+    assert manifest["provenance_limitations"]
+    for name, digest in manifest["output_sha256"].items():
+        path = output / name
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+        table = pd.read_csv(path)
+        assert "official_evaluation_authorized" in table
+        assert table.evaluation_kind.eq(runner.PROVISIONAL_KIND).all()
+        assert table.official_evaluation_authorized.eq(False).all()
+
+
+def test_provisional_rejects_missing_reference_and_incomplete_real_coverage(tmp_path):
+    cache, prediction, config, reference = _provisional_inputs(tmp_path)
+    report = runner.validate_files(cache, prediction, config)
+    assert not report.ready
+    assert any("210 historical accuracy reference matches" in item for item in report.errors)
+    rows = pd.read_csv(prediction)
+    rows["actual_up"] = rows.actual_up.astype("boolean")
+    rows.loc[0, "actual_up"] = pd.NA
+    rows["scoring_eligible"] = True
+    rows.to_csv(prediction, index=False)
+    report = runner.validate_files(cache, prediction, config, reference)
+    assert not report.ready
+    assert any("210 eligible, scored predictions" in item for item in report.errors)
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"official_evaluation_authorized": True}, "deny official"),
+    ({"run_label": "Official"}, "run_label"),
+    ({"provenance_limitations": []}, "provenance limitations"),
+    ({"model_artifacts_by_ticker": {"AAPL": {"model": {"enable_aapl_legacy_metadata_exception": True}}}}, "legacy artifact exceptions"),
+])
+def test_provisional_config_rejects_unsafe_metadata(tmp_path, change, message):
+    _, _, config_path, _ = _provisional_inputs(tmp_path)
+    config = json.loads(config_path.read_text())
+    config.update(change)
+    config_path.write_text(json.dumps(config))
+    with pytest.raises(runner.EvaluationInputError, match=message):
+        runner._load_config(config_path)
