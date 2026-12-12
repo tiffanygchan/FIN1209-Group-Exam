@@ -290,3 +290,11 @@ Confirm the latest `summary_scorecard.csv` columns and groups, gross zero-cost s
 - If compounded daily returns are the approved method, calculate cumulative return as the product of `(1 + daily return)` minus 1, not by simply adding daily returns.
 - Historical and synthetic records must remain clearly labeled and separate from official evaluation results.
 - Educational project; not investment advice. Profitability and predictive accuracy are not guaranteed.
+
+## Provisional retrospective results — Not official
+
+A separate completed provisional retrospective calculation is documented
+in [Provisional retrospective results](docs/provisional-retrospective-results.md).
+
+The official results above remain Pending. No official execution was
+authorized.
