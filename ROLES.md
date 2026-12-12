@@ -9,7 +9,7 @@ FIN1209 Group 3 has 12 members. The team leader approved these assignments. Indi
 | Tiffany Chan | Project Leader and Lead Developer | Pending | Authored the existing application change in [PR #1](https://github.com/tiffanygchan/FIN1209-Group-Exam/pull/1). Compliance integration and release checks pending. |
 | Jvnz Xzjien | Backtesting and Profitability Developer | Pending | Pending trading simulation, benchmark, and test evidence. |
 | Janelle Dela Cruz | Data and Strategy Developer | Pending | Pending free-tier check, data integrity checks, API limits, and final strategy card. |
-| Toni Anne Iglesias | GitHub and Technical Compliance | Pending | Pending GitHub setup, CI, access, and review evidence. |
+| Toni Anne Iglesias | GitHub and Technical Compliance | Accepted | Pending GitHub setup, CI, access, and review evidence. |
 | Chelsea Mejica | Strategy Research | Pending | Pending model rationale and research sources. |
 | Francess Villanueva | Technical Indicators Research | Pending | Pending indicator and regime reference table. |
 | Androu | Application Testing | Pending | Pending manual test checklist and any reproducible bug reports. |
