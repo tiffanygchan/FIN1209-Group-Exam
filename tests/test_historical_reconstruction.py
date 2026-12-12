@@ -280,7 +280,10 @@ def test_nested_validation_evidence_requires_chronological_marker():
         })
 
 
-def test_approved_aapl_legacy_exception_reports_missing_metadata_and_runs_frozen_model(tmp_path):
+@pytest.mark.parametrize("approval", ["approved", "wrong_artifact", "wrong_manifest"])
+def test_approved_aapl_legacy_exception_reports_missing_metadata_and_runs_frozen_model(
+    tmp_path, monkeypatch, approval
+):
     manifest_path, artifact_path, artifact_sha, _ = _write_artifact(tmp_path)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["environment"].pop("numpy")
@@ -291,6 +294,44 @@ def test_approved_aapl_legacy_exception_reports_missing_metadata_and_runs_frozen
     manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
 
     assert reconstruction.AAPL_LEGACY_METADATA_EXCEPTION_ENABLED is True
+    monkeypatch.setattr(
+        reconstruction, "AAPL_APPROVED_ARTIFACT_SHA256",
+        artifact_sha if approval != "wrong_artifact" else "0" * 64,
+    )
+    monkeypatch.setattr(
+        reconstruction, "AAPL_APPROVED_MANIFEST_SHA256",
+        manifest_sha if approval != "wrong_manifest" else "0" * 64,
+    )
+
+    if approval != "approved":
+        def forbidden_loads(payload):
+            raise AssertionError("Unapproved artifact was unpickled.")
+
+        monkeypatch.setattr(reconstruction.pickle, "loads", forbidden_loads)
+        with pytest.raises(
+            reconstruction.ReconstructionInputError,
+            match="runtime compatibility metadata lacks",
+        ):
+            reconstruction.load_model_artifact(
+                tmp_path,
+                "AAPL",
+                "approved-logistic-v1",
+                {
+                    "manifest_path": str(manifest_path.relative_to(tmp_path)),
+                    "manifest_sha256": manifest_sha,
+                    "artifact_path": str(artifact_path.relative_to(tmp_path)),
+                    "sha256": artifact_sha,
+                    "component": "champion[0]",
+                    "family": "logistic",
+                    "model_id": "approved-logistic-v1",
+                    "version": "AAPL-logistic-artifact-v1",
+                    "enable_aapl_legacy_metadata_exception": True,
+                },
+                version="AAPL-logistic-artifact-v1",
+                approved_threshold=0.55,
+            )
+        return
+
     loaded = reconstruction.load_model_artifact(
         tmp_path,
         "AAPL",

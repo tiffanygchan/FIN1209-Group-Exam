@@ -33,9 +33,13 @@ from scripts import backtesting_evaluation as evaluation
 RECONSTRUCTION_SOURCE = "historical_reconstruction"
 PORTFOLIO_TICKERS = ("AAPL", "MSFT", "NVDA", "AMZN", "TSLA")
 MODEL_ARTIFACTS_FIELD = "model_artifacts_by_ticker"
-# Tiffany-approved AAPL-only exception. The per-artifact flag is still required;
-# other tickers cannot use it.
+# Controlled AAPL-only legacy exception mechanism.
+# Requires matching checksums and explicit per-artifact authorization.
+# Historical NumPy/SciPy versions remain unverified.
+# This mechanism does not authorize official evaluation.
 AAPL_LEGACY_METADATA_EXCEPTION_ENABLED = True
+AAPL_APPROVED_ARTIFACT_SHA256 = "18f5437d2bd8da703ee27cce16103a79750b553c38834df1a2d3c9cf0e513b9a"
+AAPL_APPROVED_MANIFEST_SHA256 = "3de7e6f34e13908f3f93cc5911fcf090057efb4ad9e0e648d8ccb7148321dc11"
 
 
 class ReconstructionInputError(ValueError):
@@ -478,7 +482,11 @@ def load_model_artifact(
     model_metadata = _model_metadata(manifest, ticker, component_name, model_id)
     exception_flag = artifact_config.get("enable_aapl_legacy_metadata_exception") is True
     allow_aapl_exception = (
-        AAPL_LEGACY_METADATA_EXCEPTION_ENABLED and ticker == "AAPL" and exception_flag
+        AAPL_LEGACY_METADATA_EXCEPTION_ENABLED
+        and ticker == "AAPL"
+        and exception_flag
+        and expected_sha == AAPL_APPROVED_ARTIFACT_SHA256
+        and expected_manifest_sha == AAPL_APPROVED_MANIFEST_SHA256
     )
     runtime_warnings = _verify_artifact_environment(
         manifest, ticker, model_id, allow_missing_numpy_scipy=allow_aapl_exception,
